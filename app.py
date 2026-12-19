@@ -872,19 +872,19 @@ MAX_VISIBLE_MESSAGES = 40
 
 CSS = """
 <style>
-.block-container{padding-top:1.3rem;max-width:1200px}
+.block-container{padding-top:4.6rem;max-width:1200px}
 footer{visibility:hidden}
 .brand{display:flex;align-items:center;gap:14px;background:linear-gradient(110deg,#0b6241,#14825a);
- color:#fff;padding:14px 18px;border-radius:16px;margin-bottom:14px}
-.brand .logo{font-size:28px;background:#ffffff26;border-radius:12px;width:48px;height:48px;
+ color:#fff;padding:16px 20px;border-radius:16px;margin-bottom:14px}
+.brand .logo{font-size:20px;font-weight:800;letter-spacing:.5px;background:#ffffff26;border-radius:12px;width:48px;height:48px;
  display:grid;place-items:center;flex:none}
-.brand .t{font-size:1.45rem;font-weight:800;line-height:1.1}
-.brand .s{opacity:.85;font-size:.85rem;margin-top:2px}
+.brand .t{font-size:1.45rem;font-weight:800;line-height:1.3}
+.brand .s{opacity:.9;font-size:.85rem;margin-top:2px;line-height:1.3}
 [data-testid="stMetric"]{border:1px solid rgba(128,128,128,.25);border-radius:14px;padding:12px 14px;
  background:rgba(27,152,101,.07)}
 div.stButton>button,div.stDownloadButton>button,div.stLinkButton>a{border-radius:10px;font-weight:600}
 [data-testid="stChatMessage"]{border-radius:14px}
-@media(max-width:640px){.brand .t{font-size:1.15rem}.block-container{padding-left:.8rem;padding-right:.8rem}}
+@media(max-width:640px){.brand .t{font-size:1.15rem}.block-container{padding-top:4.2rem;padding-left:.8rem;padding-right:.8rem}}
 </style>
 """
 
@@ -1192,7 +1192,7 @@ def main():
     if text:
         handle_message(text)
 
-    st.markdown('<div class="brand"><div class="logo">🛍</div><div><div class="t">DukaanSaathi AI</div>'
+    st.markdown('<div class="brand"><div class="logo">DS</div><div><div class="t">DukaanSaathi AI</div>'
                 '<div class="s">Har dukaan ka digital dimagh</div></div></div>', unsafe_allow_html=True)
     render_pending()
     back_col, nav_col = st.columns([1, 6], vertical_alignment="center")
