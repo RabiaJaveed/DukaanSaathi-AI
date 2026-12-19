@@ -1922,23 +1922,40 @@ def about_tab():
 
 
 def login_page():
-    st.set_page_config(page_title="Welcome | DukaanSaathi AI", page_icon="🛍", layout="centered")
+    st.set_page_config(page_title="Welcome | DukaanSaathi AI", page_icon="🛍", layout="wide")
     st.markdown(
         """
         <style>
-        [data-testid="stAppViewContainer"] > .main { max-width: 720px; margin: 0 auto; }
+        [data-testid="stAppViewContainer"] > .main { max-width: 1080px; margin: 0 auto; }
         [data-testid="stHeader"] { background: transparent; }
-        .login-brand { text-align: center; padding: 2.5rem 0 1.5rem; }
-        .login-brand h1 { margin-bottom: 0.25rem; }
-        .login-brand p { color: #64748b; margin-bottom: 0.4rem; }
-        .auth-welcome { text-align: center; margin: 0.5rem 0 1.5rem; }
+        .auth-hero {
+            min-height: 440px; padding: 2.25rem; border-radius: 24px;
+            background: linear-gradient(140deg, #0f766e, #134e4a);
+            color: #f8fafc; display: flex; flex-direction: column; justify-content: center;
+            box-shadow: 0 18px 48px rgba(15, 118, 110, 0.18);
+        }
+        .auth-brand { font-size: 1.1rem; font-weight: 700; letter-spacing: 0.01em; }
+        .auth-hero h1 {
+            color: #ffffff; font-size: clamp(2rem, 4vw, 3.2rem); line-height: 1.12;
+            letter-spacing: -0.035em; margin: 1.4rem 0 0.9rem;
+        }
+        .auth-hero p { color: #d1fae5; font-size: 1.05rem; line-height: 1.6; }
+        .auth-feature-grid {
+            display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.65rem; margin-top: 1.1rem;
+        }
+        .auth-feature {
+            padding: 0.7rem 0.8rem; border: 1px solid rgba(255,255,255,0.18);
+            border-radius: 12px; background: rgba(255,255,255,0.08); color: #f0fdfa;
+            font-size: 0.92rem;
+        }
+        .auth-language-note { color: #ccfbf1; font-size: 0.9rem; margin-top: 1.35rem; }
+        @media (max-width: 700px) {
+            .auth-hero { min-height: auto; padding: 1.5rem; }
+            .auth-feature-grid { grid-template-columns: 1fr; }
+        }
         </style>
         """,
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        '<div class="login-brand"><h1>🛍 DukaanSaathi AI</h1>'
-        '<p>Har dukaan ka apna digital dimagh</p></div>',
         unsafe_allow_html=True,
     )
     if not auth_database_url():
@@ -1948,80 +1965,95 @@ def login_page():
         )
 
     auth_view = st.session_state.setdefault("auth_view", "welcome")
-    if auth_view == "welcome":
+    hero_col, auth_col = st.columns([1.15, 0.85], gap="large")
+    with hero_col:
         st.markdown(
-            '<div class="auth-welcome"><h2>Welcome to your digital shop</h2>'
-            '<p>Sign in to continue or create an account to get started.</p></div>',
+            '<div class="auth-hero">'
+            '<div class="auth-brand">🛍 DukaanSaathi AI</div>'
+            '<h1>Apni dukaan,<br>ab zyada smart.</h1>'
+            '<p>Sales, stock aur udhaar ka hisaab — sab ek hi jagah, '
+            'taake aap apni dukaan ko behtar chala sakein.</p>'
+            '<div class="auth-feature-grid">'
+            '<div class="auth-feature">📈 Sales &amp; expenses</div>'
+            '<div class="auth-feature">📦 Stock alerts</div>'
+            '<div class="auth-feature">🤝 Udhaar tracking</div>'
+            '<div class="auth-feature">📊 Shop reports</div>'
+            '</div>'
+            '<div class="auth-language-note">English · Urdu · Roman Urdu</div>'
+            '</div>',
             unsafe_allow_html=True,
         )
-        login_col, signup_col = st.columns(2)
-        with login_col:
-            st.markdown("### Already have an account?")
-            st.caption("Continue to your shop with your username and password.")
-            if st.button("Log in", type="primary", key="open_login", use_container_width=True):
-                st.session_state.auth_view = "login"
+
+    with auth_col:
+        if auth_view == "welcome":
+            with st.container(border=True):
+                st.markdown("## Welcome")
+                st.caption("Apni shop ke workspace mein jaane ke liye log in karein, ya naya account banayein.")
+                if st.button("Log in", type="primary", key="open_login", use_container_width=True):
+                    st.session_state.auth_view = "login"
+                    st.rerun()
+                if st.button("Create shop account", key="open_signup", use_container_width=True):
+                    st.session_state.auth_view = "signup"
+                    st.rerun()
+                st.divider()
+                st.caption("Each account opens its own shop workspace.")
+        elif auth_view == "login":
+            if st.button("← Back to options", key="back_to_auth_options"):
+                st.session_state.auth_view = "welcome"
                 st.rerun()
-        with signup_col:
-            st.markdown("### New to DukaanSaathi?")
-            st.caption("Create your shopkeeper account and set up your shop.")
-            if st.button("Sign up", key="open_signup", use_container_width=True):
+            with st.container(border=True):
+                st.markdown("## Log in to your shop")
+                with st.form("shopkeeper_login"):
+                    username = st.text_input("Username", key="login_username")
+                    password = st.text_input("Password", type="password", key="login_password")
+                    submitted = st.form_submit_button("Log in", type="primary", use_container_width=True)
+                if submitted:
+                    account = authenticate_shopkeeper(username, password)
+                    if account:
+                        st.session_state.auth = account
+                        st.session_state.messages = [{"role": "assistant", "content":
+                            f"Assalam o Alaikum {account['name']}! {account['shop_name']} ke DukaanSaathi mein khush aamdeed."}]
+                        st.session_state.pending = st.session_state.clarify = None
+                        st.rerun()
+                    else:
+                        st.error("Username ya password galat hai.")
+            st.caption("New to DukaanSaathi?")
+            if st.button("Create an account", key="login_to_signup", use_container_width=True):
                 st.session_state.auth_view = "signup"
                 st.rerun()
-        return
-
-    if st.button("← Back to options", key="back_to_auth_options"):
-        st.session_state.auth_view = "welcome"
-        st.rerun()
-
-    if auth_view == "login":
-        st.subheader("Log in to your shop")
-        with st.form("shopkeeper_login"):
-            username = st.text_input("Username", key="login_username")
-            password = st.text_input("Password", type="password", key="login_password")
-            submitted = st.form_submit_button("Login", type="primary", use_container_width=True)
-        if submitted:
-            account = authenticate_shopkeeper(username, password)
-            if account:
-                st.session_state.auth = account
-                st.session_state.messages = [{"role": "assistant", "content":
-                    f"Assalam o Alaikum {account['name']}! {account['shop_name']} ke DukaanSaathi mein khush aamdeed."}]
-                st.session_state.pending = st.session_state.clarify = None
+        else:
+            if st.button("← Back to options", key="back_to_auth_options"):
+                st.session_state.auth_view = "welcome"
                 st.rerun()
-            else:
-                st.error("Username ya password galat hai.")
-
-        st.caption("New to DukaanSaathi?")
-        if st.button("Create an account", key="login_to_signup", use_container_width=True):
-            st.session_state.auth_view = "signup"
-            st.rerun()
-    else:
-        st.subheader("Create your shopkeeper account")
-        with st.form("shopkeeper_register", clear_on_submit=True):
-            shop_name = st.text_input("Dukaan ka naam", key="signup_shop_name")
-            full_name = st.text_input("Aap ka naam", key="signup_full_name")
-            username = st.text_input("Username", key="signup_username")
-            password = st.text_input("Password", type="password", key="signup_password")
-            submitted = st.form_submit_button("Create account", type="primary", use_container_width=True)
-        if submitted:
-            success, result = register_shopkeeper(shop_name, full_name, username, password)
-            if success:
-                account = authenticate_shopkeeper(username, password)
-                if account:
-                    st.session_state.auth = account
-                    st.session_state.messages = [{
-                        "role": "assistant",
-                        "content": f"Assalam o Alaikum {account['name']}! {account['shop_name']} ke DukaanSaathi mein khush aamdeed.",
-                    }]
-                    st.session_state.pending = st.session_state.clarify = None
-                    st.rerun()
-                else:
-                    st.error("Account save ho gaya, lekin login verify nahi ho saka. Login tab se dobara try karein.")
-            else:
-                st.error(result)
-        st.caption("Already have an account?")
-        if st.button("Log in instead", key="signup_to_login", use_container_width=True):
-            st.session_state.auth_view = "login"
-            st.rerun()
+            with st.container(border=True):
+                st.markdown("## Create your shop account")
+                with st.form("shopkeeper_register", clear_on_submit=True):
+                    shop_name = st.text_input("Dukaan ka naam", key="signup_shop_name")
+                    full_name = st.text_input("Aap ka naam", key="signup_full_name")
+                    username = st.text_input("Username", key="signup_username")
+                    password = st.text_input("Password", type="password", key="signup_password")
+                    st.caption("Password kam az kam 6 characters ka hona chahiye.")
+                    submitted = st.form_submit_button("Create account", type="primary", use_container_width=True)
+                if submitted:
+                    success, result = register_shopkeeper(shop_name, full_name, username, password)
+                    if success:
+                        account = authenticate_shopkeeper(username, password)
+                        if account:
+                            st.session_state.auth = account
+                            st.session_state.messages = [{
+                                "role": "assistant",
+                                "content": f"Assalam o Alaikum {account['name']}! {account['shop_name']} ke DukaanSaathi mein khush aamdeed.",
+                            }]
+                            st.session_state.pending = st.session_state.clarify = None
+                            st.rerun()
+                        else:
+                            st.error("Account save ho gaya, lekin login verify nahi ho saka. Login tab se dobara try karein.")
+                    else:
+                        st.error(result)
+            st.caption("Already have an account?")
+            if st.button("Log in instead", key="signup_to_login", use_container_width=True):
+                st.session_state.auth_view = "login"
+                st.rerun()
 
 
 def main():
