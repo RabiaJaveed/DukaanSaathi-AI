@@ -1951,8 +1951,22 @@ def login_page():
         }
         .auth-language-note { color: #ccfbf1; font-size: 0.9rem; margin-top: 1.35rem; }
         @media (max-width: 700px) {
-            .auth-hero { min-height: auto; padding: 1.5rem; }
-            .auth-feature-grid { grid-template-columns: 1fr; }
+            [data-testid="stAppViewContainer"] > .main .block-container {
+                padding: 1.25rem 1rem 2rem;
+            }
+            [data-testid="stHorizontalBlock"] {
+                flex-direction: column !important; gap: 1rem !important;
+            }
+            [data-testid="stHorizontalBlock"] > [data-testid="column"] {
+                width: 100% !important; min-width: 100% !important; flex: 1 1 100% !important;
+            }
+            .auth-hero { min-height: auto; padding: 1.35rem; border-radius: 18px; }
+            .auth-hero h1 { font-size: clamp(1.9rem, 8vw, 2.4rem); margin: 1rem 0 0.65rem; }
+            .auth-hero p { font-size: 0.98rem; line-height: 1.5; }
+            .auth-feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+            .auth-feature { padding: 0.6rem; font-size: 0.84rem; }
+            .auth-language-note { margin-top: 0.9rem; }
+            [data-testid="stButton"] > button { min-height: 3rem; }
         }
         </style>
         """,
