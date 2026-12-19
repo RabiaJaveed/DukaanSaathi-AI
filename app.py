@@ -5,6 +5,7 @@ Record sales, expenses, udhaar (credit) and stock in English, Urdu or Roman Urdu
 
 Run locally:  streamlit run app.py
 """
+import calendar
 import copy
 import difflib
 import hashlib
@@ -1185,8 +1186,8 @@ def handle_message(text):
     process_result(run_agents(text=text), text)
 
 
-PAGES = ["Chat", "Dashboard", "Records", "About"]
-ICONS = {"Chat": "💬", "Dashboard": "📊", "Records": "📒", "About": "ℹ️"}
+PAGES = ["Chat", "Dashboard", "Reports", "Records", "About"]
+ICONS = {"Chat": "💬", "Dashboard": "📊", "Reports": "📄", "Records": "📒", "About": "ℹ️"}
 WELCOME = ("Assalam o Alaikum! Aap Roman Urdu ya English mein likh sakte hain.\n\nTry: 'Ali ko 3 oil udhaar diya', "
            "'Sara ne 500 diye', '2000 ka expense', 'oil stock kitna hai?', "
            "'kis product ki sale zyada hai aur kya stock karun?'")
@@ -1415,6 +1416,155 @@ def dashboard_tab():
     with r2:
         st.subheader("Record summary")
         st.metric("Total transaction records", record_count)
+
+
+def report_period_range(period, reference_date):
+    if period == "Daily":
+        return reference_date, reference_date
+    if period == "Weekly":
+        start = reference_date - timedelta(days=reference_date.weekday())
+        return start, start + timedelta(days=6)
+    if period == "Monthly":
+        start = reference_date.replace(day=1)
+        end = reference_date.replace(day=calendar.monthrange(reference_date.year, reference_date.month)[1])
+        return start, end
+    if period == "Annual":
+        return date(reference_date.year, 1, 1), date(reference_date.year, 12, 31)
+    raise ValueError(f"Unsupported report period: {period}")
+
+
+def build_shop_report(start, end):
+    start_text, end_text = start.isoformat(), end.isoformat()
+    sales = query_df(
+        "SELECT s.sale_date AS Date, s.sale_id AS Sale, s.payment_type AS Payment, "
+        "COALESCE(c.name,'') AS Customer, s.total_amount AS Amount "
+        "FROM sales s LEFT JOIN customers c ON c.customer_id=s.customer_id "
+        "WHERE s.status='confirmed' AND s.sale_date BETWEEN ? AND ? ORDER BY s.sale_date,s.sale_id",
+        (start_text, end_text),
+    )
+    product_sales = query_df(
+        "SELECT p.name AS Product, p.unit AS Unit, SUM(si.quantity) AS Quantity, "
+        "SUM(si.quantity*si.unit_price) AS Sales, "
+        "SUM(si.quantity*(si.unit_price-p.cost_price)) AS EstimatedGrossProfit "
+        "FROM sale_items si JOIN sales s ON s.sale_id=si.sale_id "
+        "JOIN products p ON p.product_id=si.product_id "
+        "WHERE s.status='confirmed' AND s.sale_date BETWEEN ? AND ? "
+        "GROUP BY p.product_id ORDER BY Quantity DESC, Sales DESC",
+        (start_text, end_text),
+    )
+    expenses = query_df(
+        "SELECT expense_date AS Date, category AS Category, note AS Note, amount AS Amount "
+        "FROM expenses WHERE status='confirmed' AND expense_date BETWEEN ? AND ? "
+        "ORDER BY expense_date,expense_id",
+        (start_text, end_text),
+    )
+    expense_categories = query_df(
+        "SELECT category AS Category, SUM(amount) AS Amount FROM expenses "
+        "WHERE status='confirmed' AND expense_date BETWEEN ? AND ? "
+        "GROUP BY category ORDER BY Amount DESC",
+        (start_text, end_text),
+    )
+    udhaar = query_df(
+        "SELECT t.txn_date AS Date, CASE WHEN t.type='udhaar' THEN 'Udhaar given' ELSE 'Repayment' END AS Type, "
+        "c.name AS Customer, t.amount AS Amount, t.note AS Note "
+        "FROM credit_transactions t JOIN customers c ON c.customer_id=t.customer_id "
+        "WHERE t.status='confirmed' AND t.txn_date BETWEEN ? AND ? "
+        "ORDER BY t.txn_date,t.transaction_id",
+        (start_text, end_text),
+    )
+
+    sales_total = float(sales["Amount"].sum()) if not sales.empty else 0.0
+    expense_total = float(expenses["Amount"].sum()) if not expenses.empty else 0.0
+    gross_profit = float(product_sales["EstimatedGrossProfit"].sum()) if not product_sales.empty else 0.0
+    credit_given = float(udhaar.loc[udhaar["Type"] == "Udhaar given", "Amount"].sum()) if not udhaar.empty else 0.0
+    repayments = float(udhaar.loc[udhaar["Type"] == "Repayment", "Amount"].sum()) if not udhaar.empty else 0.0
+    balances = balances_df()
+    outstanding = float(balances["Balance"].clip(lower=0).sum()) if not balances.empty else 0.0
+    summary = pd.DataFrame([
+        {"Metric": "Period", "Value": f"{start_text} to {end_text}"},
+        {"Metric": "Confirmed sales", "Value": sales_total},
+        {"Metric": "Estimated gross profit", "Value": gross_profit},
+        {"Metric": "Expenses", "Value": expense_total},
+        {"Metric": "Estimated net profit", "Value": gross_profit - expense_total},
+        {"Metric": "Udhaar given in period", "Value": credit_given},
+        {"Metric": "Repayments received in period", "Value": repayments},
+        {"Metric": "Current outstanding udhaar", "Value": outstanding},
+        {"Metric": "Sales records", "Value": len(sales)},
+        {"Metric": "Expense records", "Value": len(expenses)},
+        {"Metric": "Udhaar/payment records", "Value": len(udhaar)},
+    ])
+    return {
+        "summary": summary,
+        "sales": sales,
+        "product_sales": product_sales,
+        "expenses": expenses,
+        "expense_categories": expense_categories,
+        "udhaar": udhaar,
+        "balances": balances[balances["Balance"] > 0].sort_values("Balance", ascending=False),
+    }
+
+
+def reports_tab():
+    st.subheader("Shop report")
+    st.caption("Sales, estimated profit, expenses, udhaar, repayments, and product performance.")
+    if "generated_report_period" not in st.session_state:
+        st.session_state.generated_report_period = "Daily"
+        st.session_state.generated_report_date = today()
+
+    with st.form("shop_report_form"):
+        period = st.selectbox(
+            "Report frequency",
+            ["Daily", "Weekly", "Monthly", "Annual"],
+            index=["Daily", "Weekly", "Monthly", "Annual"].index(
+                st.session_state.generated_report_period
+            ),
+            key="report_period_input",
+        )
+        reference = st.date_input(
+            "Choose a date in the period",
+            value=date.fromisoformat(st.session_state.generated_report_date),
+            key="report_date_input",
+        )
+        submitted = st.form_submit_button("Generate report", type="primary")
+    if submitted:
+        st.session_state.generated_report_period = period
+        st.session_state.generated_report_date = reference.isoformat()
+
+    period = st.session_state.generated_report_period
+    reference = date.fromisoformat(st.session_state.generated_report_date)
+    start, end = report_period_range(period, reference)
+    report = build_shop_report(start, end)
+    st.markdown(f"**{period} report:** {start.isoformat()} to {end.isoformat()}")
+    st.caption("Gross/net profit are estimates using each product's current cost price. Outstanding udhaar is current.")
+
+    a, b, c, d, e = st.columns(5)
+    metrics = report["summary"].set_index("Metric")["Value"]
+    a.metric("Sales", money(metrics["Confirmed sales"]))
+    b.metric("Gross profit", money(metrics["Estimated gross profit"]))
+    c.metric("Expenses", money(metrics["Expenses"]))
+    d.metric("Net profit", money(metrics["Estimated net profit"]))
+    e.metric("Outstanding udhaar", money(metrics["Current outstanding udhaar"]))
+
+    csv_button("Download summary CSV", report["summary"], f"shop_report_{start}_{end}_summary.csv")
+    sales_tab, products_tab, expenses_tab, udhaar_tab = st.tabs(
+        ["Sales", "Product performance", "Expenses", "Udhaar & repayments"]
+    )
+    with sales_tab:
+        st.dataframe(report["sales"], width="stretch", hide_index=True)
+        csv_button("Download sales CSV", report["sales"], f"shop_report_{start}_{end}_sales.csv")
+    with products_tab:
+        st.dataframe(report["product_sales"], width="stretch", hide_index=True)
+        csv_button("Download product performance CSV", report["product_sales"],
+                   f"shop_report_{start}_{end}_products.csv")
+    with expenses_tab:
+        st.dataframe(report["expense_categories"], width="stretch", hide_index=True)
+        st.dataframe(report["expenses"], width="stretch", hide_index=True)
+        csv_button("Download expenses CSV", report["expenses"], f"shop_report_{start}_{end}_expenses.csv")
+    with udhaar_tab:
+        st.dataframe(report["udhaar"], width="stretch", hide_index=True)
+        st.subheader("Current customer balances")
+        st.dataframe(report["balances"], width="stretch", hide_index=True)
+        csv_button("Download udhaar CSV", report["udhaar"], f"shop_report_{start}_{end}_udhaar.csv")
 
 
 STATUS_LABEL = {"Paid": "✅ Paid", "Overdue": "⚠️ Overdue", "Partial": "🟡 Partial", "Pending": "🕒 Pending"}
@@ -1797,7 +1947,8 @@ def main():
     with nav_col:
         st.segmented_control("Menu", PAGES, key="page", on_change=nav_changed, selection_mode="single",
                              format_func=lambda p: f"{ICONS[p]} {p}", label_visibility="collapsed")
-    {"Chat": chat_tab, "Dashboard": dashboard_tab, "Records": records_tab, "About": about_tab}[page]()
+    {"Chat": chat_tab, "Dashboard": dashboard_tab, "Reports": reports_tab,
+     "Records": records_tab, "About": about_tab}[page]()
 
 
 if __name__ == "__main__":

@@ -19,6 +19,8 @@ Many small retailers still run their shops with handwritten registers and mental
   - *AI Business Advisor* turns a budget into a restocking list ranked by urgency and margin.
 - **Agent trail and audit log:** each reply shows which agents worked on it, and every database change is logged with the original message.
 - **Live dashboard:** sales, expenses, pending udhaar, low-stock alerts, 7-day sales chart and stock chart.
+- **Shop reports:** generate daily, weekly, monthly or annual reports with sales, estimated profit,
+  expenses, product performance, udhaar and repayment details; download each report as CSV.
 - **Analytical dashboard:** compare 7, 30 or 90 days of sales, expenses, gross profit, net profit,
   udhaar status, records and stock alerts.
 - **Shopkeeper login:** each shopkeeper account creates a separate shop database.
