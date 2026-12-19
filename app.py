@@ -92,7 +92,10 @@ CREATE TABLE IF NOT EXISTS credit_transactions(
     amount REAL NOT NULL,
     txn_date TEXT NOT NULL,
     note TEXT DEFAULT '',
-    status TEXT DEFAULT 'confirmed'
+    status TEXT DEFAULT 'confirmed',
+    due_date TEXT,
+    applies_to INTEGER,
+    archived INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS audit_logs(
     log_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -110,7 +113,11 @@ MIGRATIONS = [  # columns added after the first release, so older databases keep
     ("sales", "status", "TEXT DEFAULT 'confirmed'"),
     ("expenses", "status", "TEXT DEFAULT 'confirmed'"),
     ("credit_transactions", "status", "TEXT DEFAULT 'confirmed'"),
+    ("credit_transactions", "due_date", "TEXT"),
+    ("credit_transactions", "applies_to", "INTEGER"),
+    ("credit_transactions", "archived", "INTEGER DEFAULT 0"),
 ]
+DEFAULT_CREDIT_DAYS = 15
 RESET_TABLES = ("audit_logs", "credit_transactions", "sale_items", "sales", "expenses", "customers", "products")
 EXPENSE_CATEGORIES = ["Shop supplies", "Transport", "Utility bill", "Rent", "Salary", "Other"]
 
@@ -165,16 +172,22 @@ def seed_demo_data():
         ("Rice", "rice,chawal", "Grocery", "kg", 50, 15, 210, 250),
         ("Flour", "atta,flour,aata", "Grocery", "kg", 28, 20, 95, 110),
     ]
-    customers = [("Ali Raza", 1200), ("Ali Khan", 400), ("Sara", 800), ("Bilal", 250)]
+    # name, amount, days ago taken, return-by in days (negative = already late), amount already paid
+    customers = [("Ali Raza", 1200, 20, -5, 0), ("Ali Khan", 400, 3, 12, 0), ("Sara", 800, 8, 7, 0), ("Bilal", 250, 25, -10, 100)]
     rng = random.Random(7)
     with closing(connect()) as conn:
         conn.executemany(
             "INSERT INTO products(name,aliases,category,unit,stock_qty,min_stock,cost_price,sale_price)"
             " VALUES(?,?,?,?,?,?,?,?)", products)
-        for name, balance in customers:
+        for name, balance, taken_ago, due_in, paid in customers:
             cur = conn.execute("INSERT INTO customers(name) VALUES(?)", (name,))
-            conn.execute("INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note) VALUES(?,?,?,?,?)",
-                         (cur.lastrowid, "udhaar", balance, today(), "Opening balance"))
+            taken = (date.today() - timedelta(days=taken_ago)).isoformat()
+            due = (date.today() + timedelta(days=due_in)).isoformat()
+            conn.execute("INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note,due_date) "
+                         "VALUES(?,?,?,?,?,?)", (cur.lastrowid, "udhaar", balance, taken, "Sample udhaar", due))
+            if paid:
+                conn.execute("INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note) VALUES(?,?,?,?,?)",
+                             (cur.lastrowid, "payment", paid, today(), "Part payment"))
         prices = {r["product_id"]: r["sale_price"] for r in conn.execute("SELECT product_id, sale_price FROM products")}
         for days_ago in range(6, 0, -1):
             d = (date.today() - timedelta(days=days_ago)).isoformat()
@@ -229,6 +242,43 @@ def balances_df():
         "COALESCE(SUM(CASE WHEN t.type='udhaar' THEN t.amount ELSE -t.amount END),0) AS Balance "
         "FROM customers c LEFT JOIN credit_transactions t "
         "ON t.customer_id=c.customer_id AND t.status='confirmed' GROUP BY c.customer_id ORDER BY Balance DESC")
+
+
+def udhaar_entries():
+    """One row per udhaar entry. Payments are matched to the entry they were made for;
+    all other payments clear the oldest entries first."""
+    with closing(connect()) as conn:
+        rows = conn.execute(
+            "SELECT t.transaction_id AS id, t.customer_id, c.name, t.amount, t.txn_date, t.due_date, t.note, t.archived "
+            "FROM credit_transactions t JOIN customers c ON c.customer_id=t.customer_id "
+            "WHERE t.type='udhaar' AND t.status='confirmed' ORDER BY t.txn_date, t.transaction_id").fetchall()
+        pays = conn.execute("SELECT customer_id, amount, applies_to FROM credit_transactions "
+                            "WHERE type='payment' AND status='confirmed' ORDER BY transaction_id").fetchall()
+    entries = {r["id"]: {**dict(r), "paid": 0.0} for r in rows}
+    spare = {}
+    for p in pays:
+        e = entries.get(p["applies_to"]) if p["applies_to"] else None
+        used = 0.0
+        if e:
+            used = min(p["amount"], e["amount"] - e["paid"])
+            e["paid"] += used
+        if p["amount"] - used > 0:
+            spare[p["customer_id"]] = spare.get(p["customer_id"], 0.0) + p["amount"] - used
+    for e in entries.values():
+        take = min(spare.get(e["customer_id"], 0.0), e["amount"] - e["paid"])
+        e["paid"] += take
+        spare[e["customer_id"]] = spare.get(e["customer_id"], 0.0) - take
+    for e in entries.values():
+        e["remaining"] = max(e["amount"] - e["paid"], 0.0)
+        if e["remaining"] <= 0.005:
+            e["status"] = "Paid"
+        elif e["due_date"] and e["due_date"] < today():
+            e["status"] = "Overdue"
+        elif e["paid"] > 0.005:
+            e["status"] = "Partial"
+        else:
+            e["status"] = "Pending"
+    return list(entries.values())
 
 
 def day_total(table, date_col, amount_col, day):
@@ -509,8 +559,8 @@ def execute_action(action, raw="", agents=None):
                 lines.append([it["product_id"], it["qty"]])
             if action["payment"] == "udhaar":
                 credit_id = conn.execute(
-                    "INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note) VALUES(?,?,?,?,?)",
-                    (cust_id, "udhaar", action["total"], today(), f"Sale #{sale_id}")).lastrowid
+                    "INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note,due_date) VALUES(?,?,?,?,?,?)",
+                    (cust_id, "udhaar", action["total"], today(), f"Sale #{sale_id}", action.get("due_date"))).lastrowid
             audit(conn, raw, agents, action["summary"], sale_id, "sale",
                   {"sale_id": sale_id, "credit_id": credit_id, "items": lines})
         elif kind == "expense":
@@ -519,9 +569,33 @@ def execute_action(action, raw="", agents=None):
             audit(conn, raw, agents, action["summary"], eid, "expense", {"expense_id": eid})
         elif kind == "payment":
             tid = conn.execute(
-                "INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note) VALUES(?,?,?,?,?)",
-                (action["customer_id"], "payment", action["amount"], today(), "Payment received")).lastrowid
+                "INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note,applies_to) VALUES(?,?,?,?,?,?)",
+                (action["customer_id"], "payment", action["amount"], today(), "Payment received",
+                 action.get("applies_to"))).lastrowid
             audit(conn, raw, agents, action["summary"], tid, "payment", {"txn_id": tid})
+        elif kind == "udhaar_add":
+            cust_id = action.get("customer_id")
+            if not cust_id:
+                conn.execute("INSERT OR IGNORE INTO customers(name) VALUES(?)", (action["customer_new"],))
+                cust_id = conn.execute("SELECT customer_id FROM customers WHERE lower(name)=lower(?)",
+                                       (action["customer_new"],)).fetchone()["customer_id"]
+            tid = conn.execute(
+                "INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note,due_date) VALUES(?,?,?,?,?,?)",
+                (cust_id, "udhaar", action["amount"], action["txn_date"], action.get("note", ""),
+                 action.get("due_date"))).lastrowid
+            audit(conn, raw, agents, action["summary"], tid, "udhaar_add", {"txn_id": tid})
+        elif kind == "udhaar_archive":
+            conn.executemany("UPDATE credit_transactions SET archived=1 WHERE transaction_id=?",
+                             [(i,) for i in action["ids"]])
+            audit(conn, raw, agents, action["summary"], action["ids"][0], "udhaar_archive", {"ids": action["ids"]})
+        elif kind == "udhaar_remove":
+            conn.execute("UPDATE credit_transactions SET status='removed' WHERE transaction_id=?", (action["txn_id"],))
+            audit(conn, raw, agents, action["summary"], action["txn_id"], "udhaar_remove", {"txn_id": action["txn_id"]})
+        elif kind == "udhaar_due":
+            conn.execute("UPDATE credit_transactions SET due_date=? WHERE transaction_id=?",
+                         (action["new_due"], action["txn_id"]))
+            audit(conn, raw, agents, action["summary"], action["txn_id"], "udhaar_due",
+                  {"txn_id": action["txn_id"], "old": action.get("old_due")})
         elif kind == "stock_add":
             conn.execute("UPDATE products SET stock_qty=stock_qty+? WHERE product_id=?",
                          (action["qty"], action["product_id"]))
@@ -532,7 +606,8 @@ def execute_action(action, raw="", agents=None):
 
 
 def last_undoable():
-    rows = query("SELECT * FROM audit_logs WHERE undone=0 AND action_type IN ('sale','expense','payment','stock_add') "
+    rows = query("SELECT * FROM audit_logs WHERE undone=0 AND action_type IN ('sale','expense','payment','stock_add',"
+                 "'udhaar_add','udhaar_archive','udhaar_remove','udhaar_due') "
                  "ORDER BY log_id DESC LIMIT 1")
     return rows[0] if rows else None
 
@@ -557,6 +632,14 @@ def undo_latest():
         elif kind == "stock_add":
             conn.execute("UPDATE products SET stock_qty=MAX(stock_qty-?,0) WHERE product_id=?",
                          (pl["qty"], pl["product_id"]))
+        elif kind == "udhaar_add":
+            conn.execute("UPDATE credit_transactions SET status='reverted' WHERE transaction_id=?", (pl["txn_id"],))
+        elif kind == "udhaar_archive":
+            conn.executemany("UPDATE credit_transactions SET archived=0 WHERE transaction_id=?", [(i,) for i in pl["ids"]])
+        elif kind == "udhaar_remove":
+            conn.execute("UPDATE credit_transactions SET status='confirmed' WHERE transaction_id=?", (pl["txn_id"],))
+        elif kind == "udhaar_due":
+            conn.execute("UPDATE credit_transactions SET due_date=? WHERE transaction_id=?", (pl["old"], pl["txn_id"]))
         conn.execute("UPDATE audit_logs SET undone=1 WHERE log_id=?", (row["log_id"],))
         audit(conn, "undo", ["Business Manager"], "Reverted: " + row["action_taken"], row["log_id"], "undo", {})
         conn.commit()
@@ -605,9 +688,13 @@ def customer_name(intent):
 def business_manager(intent):
     kind = intent["intent"]
     if kind == "udhaar_list":
-        df = balances_df()
-        rows = [f"{r.Customer}: {money(r.Balance)}" for r in df.itertuples() if r.Balance > 0]
-        return {"reply": "Udhaar Khata:\n" + "\n".join(rows) if rows else "Koi udhaar baqi nahi.", "action": None}
+        open_ = [e for e in udhaar_entries() if not e["archived"] and e["remaining"] > 0.005]
+        if not open_:
+            return {"reply": "Koi udhaar baqi nahi.", "action": None}
+        open_.sort(key=lambda e: e["due_date"] or "9999")
+        rows = [f"- {e['name']}: {money(e['remaining'])}, wapsi {e['due_date'] or 'tay nahi'} ({e['status']})" for e in open_]
+        total = sum(e["remaining"] for e in open_)
+        return {"reply": "Udhaar Khata (unpaid):\n" + "\n".join(rows) + f"\nKul baqi: {money(total)}", "action": None}
     if kind == "sales_today":
         return {"reply": f"Aaj ki confirmed sale: {money(day_total('sales', 'sale_date', 'total_amount', today()))}.",
                 "action": None}
@@ -636,10 +723,11 @@ def business_manager(intent):
         cust = customer_name(intent) if pay == "udhaar" else None
         what = ", ".join(f"{l['qty']:g} x {l['name']}" for l in lines) or "total sale"
         new = " (naya customer)" if pay == "udhaar" and not intent["customer_id"] else ""
-        tail = f" - {cust}{new} ke khate mein udhaar" if pay == "udhaar" else " - cash"
+        due = (date.today() + timedelta(days=DEFAULT_CREDIT_DAYS)).isoformat() if pay == "udhaar" else None
+        tail = f" - {cust}{new} ke khate mein udhaar, wapsi {due}" if pay == "udhaar" else " - cash"
         summary = f"{'Credit' if pay == 'udhaar' else 'Cash'} sale: {what} = {money(total)}" + (f" ({cust})" if cust else "")
         action = {"type": "sale", "items": lines, "total": total, "payment": pay, "summary": summary,
-                  "customer_id": intent["customer_id"], "customer_new": intent["customer_new"]}
+                  "customer_id": intent["customer_id"], "customer_new": intent["customer_new"], "due_date": due}
         return {"reply": f"Sale preview: {what} = {money(total)}{tail}.", "action": action}
     if kind == "expense":
         amt = float(intent.get("amount") or 0)
@@ -727,9 +815,11 @@ def daily_summary(intent):
     df = balances_df()
     top = df.iloc[0] if len(df) and df.iloc[0]["Balance"] > 0 else None
     low = [s["row"]["name"] for s in stock_status() if s["urgent"]]
+    late = [e for e in udhaar_entries() if not e["archived"] and e["status"] == "Overdue"]
     reply = (f"Aaj ka hisaab:\nSales: {money(sales)}\nExpenses: {money(exp)}\n"
              f"Net cash movement (sales - expenses): {money(sales - exp)}\n"
              f"Low-stock items: {', '.join(low) if low else 'None'}\n"
+             f"Overdue udhaar: {len(late)} entries, {money(sum(e['remaining'] for e in late))}\n"
              f"Top udhaar recovery: {top['Customer'] + ' - ' + money(top['Balance']) if top is not None else 'No pending balances'}.")
     return {"reply": reply, "action": None}
 
@@ -819,6 +909,9 @@ def ledger_df():
         "UNION ALL SELECT expense_date, 'Expense: ' || category, '', amount, status, expense_id FROM expenses "
         "UNION ALL SELECT t.txn_date, 'Repayment', c.name, t.amount, t.status, t.transaction_id "
         "FROM credit_transactions t JOIN customers c ON c.customer_id=t.customer_id WHERE t.type='payment' "
+        "UNION ALL SELECT t.txn_date, 'Udhaar given', c.name, t.amount, t.status, t.transaction_id "
+        "FROM credit_transactions t JOIN customers c ON c.customer_id=t.customer_id "
+        "WHERE t.type='udhaar' AND t.note NOT LIKE 'Sale #%' "
         "ORDER BY Date DESC, Ref DESC")
 
 
@@ -988,7 +1081,8 @@ def dashboard_tab():
     a, b, c, d = st.columns(4)
     a.metric("Today's sales", money(sales))
     b.metric("Today's expenses", money(exp))
-    c.metric("Pending udhaar", money(owing["Balance"].sum()), f"{len(owing)} customers", delta_color="off")
+    late = [e for e in udhaar_entries() if not e["archived"] and e["status"] == "Overdue"]
+    c.metric("Pending udhaar", money(owing["Balance"].sum()), f"{len(late)} overdue", delta_color="off")
     d.metric("Low stock alerts", len(low))
     left, right = st.columns(2)
     since = (date.today() - timedelta(days=6)).isoformat()
@@ -1022,17 +1116,131 @@ def dashboard_tab():
             st.dataframe(owing[["Customer", "Balance"]].head(5), width="stretch", hide_index=True)
 
 
-def records_tab():
-    t_ud, t_inv, t_tx, t_quick = st.tabs(["Udhaar khata", "Inventory", "Transactions", "Quick entry"])
-    with t_ud:
-        df = balances_df()
-        if df.empty:
+STATUS_LABEL = {"Paid": "✅ Paid", "Overdue": "⚠️ Overdue", "Partial": "🟡 Partial", "Pending": "🕒 Pending"}
+
+
+def entry_label(e):
+    return f"#{e['id']}  {e['name']}  {money(e['amount'])}  taken {e['txn_date']}  ({e['status']})"
+
+
+def pick_entry(entries, label, key):
+    labels = {entry_label(e): e for e in entries}
+    return labels[st.selectbox(label, list(labels), key=key)]
+
+
+def stage(action, preview, agents=("Business Manager",), raw="Udhaar khata"):
+    st.session_state.pending = {"action": action, "preview": preview, "raw": raw, "agents": list(agents)}
+    st.rerun()
+
+
+def udhaar_section():
+    entries = udhaar_entries()
+    active = [e for e in entries if not e["archived"]]
+    open_ = [e for e in active if e["remaining"] > 0.005]
+    late = [e for e in open_ if e["status"] == "Overdue"]
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Total unpaid", money(sum(e["remaining"] for e in open_)), f"{len(open_)} entries", delta_color="off")
+    m2.metric("Overdue", money(sum(e["remaining"] for e in late)), f"{len(late)} entries", delta_color="off")
+    m3.metric("Paid entries", sum(1 for e in active if e["status"] == "Paid"))
+
+    f1, f2 = st.columns([3, 2], vertical_alignment="center")
+    view = f1.radio("Show", ["Unpaid", "Overdue", "Paid", "All"], horizontal=True, key="ud_view")
+    with_removed = f2.checkbox("Include removed (archived) entries", key="ud_arch")
+    rows = entries if with_removed else active
+    rows = [e for e in rows if view == "All" or (view == "Paid" and e["status"] == "Paid")
+            or (view == "Overdue" and e["status"] == "Overdue")
+            or (view == "Unpaid" and e["remaining"] > 0.005)]
+    df = pd.DataFrame([{"ID": e["id"], "Customer": e["name"], "Taken": e["txn_date"], "Return by": e["due_date"] or "-",
+                        "Amount": e["amount"], "Paid": e["paid"], "Remaining": e["remaining"],
+                        "Status": STATUS_LABEL[e["status"]] + (" (removed)" if e["archived"] else ""),
+                        "Note": e["note"]} for e in rows])
+    if df.empty:
+        st.info("Is filter mein koi udhaar entry nahi hai.")
+    else:
+        st.dataframe(df, width="stretch", hide_index=True)
+        csv_button("Export Udhaar CSV", df, "udhaar.csv")
+
+    t_add, t_pay, t_due, t_rm = st.tabs(["Add udhaar", "Record payment", "Change return date", "Remove from list"])
+    with t_add:
+        names = [c["name"] for c in get_customers()]
+        who = st.selectbox("Customer", names + ["+ New customer"], key="ud_who")
+        new_name = st.text_input("New customer name", key="ud_new").strip().title() if who == "+ New customer" else ""
+        c1, c2, c3 = st.columns(3)
+        amt = c1.number_input("Amount (PKR)", min_value=0.0, step=100.0, key="ud_amt")
+        taken = c2.date_input("Date taken", value=date.today(), key="ud_taken")
+        due = c3.date_input("Return by", value=date.today() + timedelta(days=DEFAULT_CREDIT_DAYS), key="ud_due")
+        note = st.text_input("Note (optional)", key="ud_note", placeholder="e.g. ration, shaadi ka saman")
+        if st.button("Preview udhaar entry", type="primary", key="ud_add_btn"):
+            name = new_name if who == "+ New customer" else who
+            if not name:
+                st.error("Customer ka naam likhein.")
+            elif amt <= 0:
+                st.error("Amount zero se zyada hona chahiye.")
+            elif due < taken:
+                st.error("Return date, taken date se pehle nahi ho sakti.")
+            else:
+                existing = find_customer_exact(name)
+                stage({"type": "udhaar_add", "customer_id": existing["customer_id"] if existing else None,
+                       "customer_new": name, "amount": amt, "txn_date": taken.isoformat(), "due_date": due.isoformat(),
+                       "note": note, "summary": f"Udhaar added: {name} {money(amt)} (return by {due})"},
+                      f"Udhaar preview: {name} ko {money(amt)}, liya {taken}, wapsi {due}.")
+    with t_pay:
+        if not open_:
+            st.success("Koi unpaid udhaar nahi hai.")
+        else:
+            e = pick_entry(open_, "Which entry was paid?", "ud_pay_sel")
+            got = st.number_input("Amount received (PKR)", min_value=min(1.0, float(e["remaining"])), max_value=float(e["remaining"]),
+                                  value=float(e["remaining"]), step=100.0, key=f"ud_got_{e['id']}")
+            p1, p2 = st.columns(2)
+            for col, label, value in ((p1, "Preview payment", got), (p2, "Mark fully paid", e["remaining"])):
+                if col.button(label, key=f"{label}_{e['id']}", type="primary" if label == "Mark fully paid" else "secondary"):
+                    stage({"type": "payment", "customer_id": e["customer_id"], "amount": value, "applies_to": e["id"],
+                           "summary": f"Repayment {e['name']}: {money(value)} (entry #{e['id']})"},
+                          f"Payment preview: {e['name']} se {money(value)}. Entry #{e['id']} ka baqi "
+                          f"{money(e['remaining'] - value)} rahega.", raw="Udhaar payment")
+    with t_due:
+        if not open_:
+            st.info("Koi unpaid udhaar nahi hai.")
+        else:
+            e = pick_entry(open_, "Which entry?", "ud_due_sel")
+            default = date.fromisoformat(e["due_date"]) if e["due_date"] else date.today() + timedelta(days=DEFAULT_CREDIT_DAYS)
+            new_due = st.date_input("New return date", value=default, key=f"ud_newdue_{e['id']}")
+            if st.button("Preview new date", key=f"ud_dbtn_{e['id']}"):
+                stage({"type": "udhaar_due", "txn_id": e["id"], "new_due": new_due.isoformat(), "old_due": e["due_date"],
+                       "summary": f"Return date changed: {e['name']} entry #{e['id']} to {new_due}"},
+                      f"Return date preview: {e['name']}, entry #{e['id']} ki nayi wapsi {new_due}.")
+    with t_rm:
+        paid_ids = [e["id"] for e in active if e["status"] == "Paid"]
+        if not active:
+            st.info("List khali hai.")
+        else:
+            e = pick_entry(active, "Entry to remove", "ud_rm_sel")
+            if e["status"] == "Paid":
+                st.success("Yeh udhaar paid hai. List se hata sakte hain (history save rehti hai).")
+                if st.button("Remove from list", key=f"ud_arch_{e['id']}"):
+                    stage({"type": "udhaar_archive", "ids": [e["id"]],
+                           "summary": f"Removed paid udhaar: {e['name']} entry #{e['id']}"},
+                          f"Preview: {e['name']} ki paid entry #{e['id']} list se hat jayegi.")
+            elif e["paid"] <= 0.005:
+                st.warning("Yeh udhaar abhi unpaid hai. Sirf galat entry ho to delete karein, is se customer ka balance kam ho jayega.")
+                if st.button("Delete entry (entered by mistake)", key=f"ud_del_{e['id']}"):
+                    stage({"type": "udhaar_remove", "txn_id": e["id"],
+                           "summary": f"Deleted udhaar: {e['name']} {money(e['amount'])} entry #{e['id']}"},
+                          f"Preview: {e['name']} ki {money(e['amount'])} wali entry delete hogi aur balance kam ho jayega.")
+            else:
+                st.info("Is entry par partial payment ho chuki hai. Pehle baqi payment record karein, phir list se hataein.")
+        if paid_ids and st.button(f"Remove all {len(paid_ids)} paid entries from list", key="ud_arch_all"):
+            stage({"type": "udhaar_archive", "ids": paid_ids, "summary": f"Removed {len(paid_ids)} paid udhaar entries"},
+                  f"Preview: {len(paid_ids)} paid entries list se hat jayengi (history save rehti hai).")
+
+    with st.expander("Customer balances and WhatsApp reminders"):
+        bal = balances_df()
+        if bal.empty:
             st.info("Abhi koi customer nahi hai.")
         else:
-            st.dataframe(df, width="stretch", hide_index=True)
-            csv_button("Export Udhaar CSV", df, "udhaar.csv")
-            who = st.selectbox("Customer", df["Customer"])
-            row = df[df["Customer"] == who].iloc[0]
+            st.dataframe(bal, width="stretch", hide_index=True)
+            who = st.selectbox("Customer", bal["Customer"], key="wa_who")
+            row = bal[bal["Customer"] == who].iloc[0]
             with st.form("phone_form"):
                 phone = st.text_input("WhatsApp number (e.g. 0300 1234567)", value=row["Phone"] or "")
                 if st.form_submit_button("Save number"):
@@ -1045,6 +1253,17 @@ def records_tab():
                        "Jab suhoolat ho ada kar dein. Shukriya!")
                 st.code(msg, language=None)
                 st.link_button("Open WhatsApp reminder", whatsapp_link(row["Phone"], msg))
+
+
+def find_customer_exact(name):
+    rows = query("SELECT * FROM customers WHERE lower(name)=lower(?)", (name,))
+    return rows[0] if rows else None
+
+
+def records_tab():
+    t_ud, t_inv, t_tx, t_quick = st.tabs(["Udhaar khata", "Inventory", "Transactions", "Quick entry"])
+    with t_ud:
+        udhaar_section()
     with t_inv:
         df = inventory_df()
         st.dataframe(df, width="stretch", hide_index=True)
