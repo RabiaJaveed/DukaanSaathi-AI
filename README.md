@@ -19,7 +19,8 @@ Many small retailers still run their shops with handwritten registers and mental
   - *AI Business Advisor* turns a budget into a restocking list ranked by urgency and margin.
 - **Agent trail and audit log:** each reply shows which agents worked on it, and every database change is logged with the original message.
 - **Live dashboard:** sales, expenses, pending udhaar, low-stock alerts, 7-day sales chart and stock chart.
-- **Records:** udhaar khata, inventory, transaction history, manual expense and add-stock forms, and CSV export for udhaar, inventory and transactions.
+- **Udhaar tracker:** add udhaar with the date taken and a return-by date, see each entry as Pending, Partial, Overdue or Paid, record a payment against a specific entry or mark it fully paid, change a return date, and remove paid entries from the list (history is kept). Wrongly entered unpaid entries can be deleted. Every change is previewed and can be undone.
+- **Records:** udhaar tracker, inventory, transaction history, manual expense and add-stock forms, and CSV export for udhaar, inventory and transactions.
 - **WhatsApp reminders:** save a customer's number and open a ready-to-send udhaar reminder.
 - **About pages:** problem, agents, workflow, database and technology inside the app.
 - **Works without an API key:** a rule-based Roman Urdu parser is built in. Add a Groq key for more flexible language understanding (validated with a strict Pydantic schema).
@@ -105,10 +106,10 @@ The model defaults to `llama-3.3-70b-versatile`. If Groq retires it, set another
 | `sales` | sale_id, sale_date, total_amount, payment_type, customer_id, status |
 | `sale_items` | sale_item_id, sale_id, product_id, quantity, unit_price |
 | `expenses` | expense_id, expense_date, category, amount, note, status |
-| `credit_transactions` | transaction_id, customer_id, type (udhaar or payment), amount, txn_date, note, status |
+| `credit_transactions` | transaction_id, customer_id, type (udhaar or payment), amount, txn_date, due_date, note, status, applies_to, archived |
 | `audit_logs` | log_id, timestamp, raw_input, agent_used, action_taken, reference_id, action_type, payload, undone |
 
-A customer's udhaar balance is the sum of their confirmed `udhaar` entries minus their confirmed `payment` entries. Undo marks records as `reverted` instead of deleting them.
+A customer's udhaar balance is the sum of their confirmed `udhaar` entries minus their confirmed `payment` entries. Undo marks records as `reverted` instead of deleting them. Each udhaar entry's status (Paid, Partial, Pending, Overdue) is worked out from its payments: a payment made for a specific entry goes to that entry, and any other payment clears the oldest entries first.
 
 ## Project structure
 
