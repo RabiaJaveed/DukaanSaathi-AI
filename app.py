@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS products(
 );
 CREATE TABLE IF NOT EXISTS customers(
     customer_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
     phone TEXT DEFAULT '',
     credit_limit REAL DEFAULT 0
 );
@@ -284,6 +284,39 @@ def query_df(sql, args=()):
         return pd.DataFrame([[row[column] for column in columns] for row in rows], columns=columns)
 
 
+def migrate_sqlite_customer_names(conn):
+    for index in conn.execute("PRAGMA index_list(customers)").fetchall():
+        if not index["unique"]:
+            continue
+        index_name = index["name"].replace('"', '""')
+        columns = [
+            row["name"] for row in conn.execute(f'PRAGMA index_info("{index_name}")').fetchall()
+        ]
+        if columns != ["name"]:
+            continue
+        conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "CREATE TABLE customers_new("
+                "customer_id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "name TEXT NOT NULL, phone TEXT DEFAULT '', credit_limit REAL DEFAULT 0)"
+            )
+            conn.execute(
+                "INSERT INTO customers_new(customer_id,name,phone,credit_limit) "
+                "SELECT customer_id,name,phone,credit_limit FROM customers"
+            )
+            conn.execute("DROP TABLE customers")
+            conn.execute("ALTER TABLE customers_new RENAME TO customers")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
+        break
+
+
 def init_db():
     database_url = auth_database_url()
     if database_url:
@@ -309,6 +342,7 @@ def init_db():
                     if not exists:
                         pg_definition = re.sub(r"\bINTEGER\b", "BIGINT", definition)
                         conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {pg_definition}")
+                conn.execute("ALTER TABLE customers DROP CONSTRAINT IF EXISTS customers_name_key")
                 migrate_legacy_shop_database(conn, schema_name)
         except psycopg.Error as error:
             raise ShopDatabaseUnavailable from error
@@ -321,6 +355,8 @@ def init_db():
             cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})")]
             if col not in cols:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+        conn.commit()
+        migrate_sqlite_customer_names(conn)
         conn.commit()
 
 
@@ -686,6 +722,12 @@ def get_customers():
     return query("SELECT * FROM customers ORDER BY name")
 
 
+def customer_label(customer):
+    phone = (customer["phone"] or "").strip()
+    contact = phone if phone else "no phone"
+    return f"{customer['name']} — {contact} (#{customer['customer_id']})"
+
+
 def product_by_id(pid):
     rows = query("SELECT * FROM products WHERE product_id=?", (pid,))
     return rows[0] if rows else None
@@ -704,7 +746,7 @@ def customer_balance(customer_id):
 
 def balances_df():
     return query_df(
-        'SELECT c.name AS "Customer", c.phone AS "Phone", '
+        'SELECT c.customer_id AS "ID", c.name AS "Customer", c.phone AS "Phone", '
         'COALESCE(SUM(CASE WHEN t.type=\'udhaar\' THEN t.amount ELSE -t.amount END),0) AS "Balance" '
         "FROM customers c LEFT JOIN credit_transactions t "
         'ON t.customer_id=c.customer_id AND t.status=\'confirmed\' GROUP BY c.customer_id ORDER BY "Balance" DESC')
@@ -1017,12 +1059,12 @@ def execute_action(action, raw="", agents=None):
         if kind == "sale":
             cust_id = action.get("customer_id")
             if not cust_id and action.get("customer_new"):
-                conn.execute(
-                    "INSERT INTO customers(name) VALUES(?) ON CONFLICT(name) DO NOTHING",
-                    (action["customer_new"],),
+                cust_id = insert_id(
+                    conn,
+                    "INSERT INTO customers(name,phone) VALUES(?,?)",
+                    (action["customer_new"], action.get("customer_phone", "")),
+                    "customer_id",
                 )
-                cust_id = conn.execute("SELECT customer_id FROM customers WHERE lower(name)=lower(?)",
-                                       (action["customer_new"],)).fetchone()["customer_id"]
             sale_id = insert_id(
                 conn, "INSERT INTO sales(sale_date,total_amount,payment_type,customer_id) VALUES(?,?,?,?)",
                 (today(), action["total"], action["payment"], cust_id), "sale_id",
@@ -1065,12 +1107,12 @@ def execute_action(action, raw="", agents=None):
         elif kind == "udhaar_add":
             cust_id = action.get("customer_id")
             if not cust_id:
-                conn.execute(
-                    "INSERT INTO customers(name) VALUES(?) ON CONFLICT(name) DO NOTHING",
-                    (action["customer_new"],),
+                cust_id = insert_id(
+                    conn,
+                    "INSERT INTO customers(name,phone) VALUES(?,?)",
+                    (action["customer_new"], action.get("customer_phone", "")),
+                    "customer_id",
                 )
-                cust_id = conn.execute("SELECT customer_id FROM customers WHERE lower(name)=lower(?)",
-                                       (action["customer_new"],)).fetchone()["customer_id"]
             tid = insert_id(
                 conn,
                 "INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note,due_date) VALUES(?,?,?,?,?,?)",
@@ -1162,7 +1204,7 @@ def clarify_customer(intent):
     opts = []
     for cid in intent["customer_candidates"]:
         c = customer_by_id(cid)
-        opts.append({"label": f"{c['name']} (udhaar {money(customer_balance(cid))})", "value": cid})
+        opts.append({"label": f"{customer_label(c)} (udhaar {money(customer_balance(cid))})", "value": cid})
     return {"reply": "Kaun sa customer? Neeche se chunein.", "action": None,
             "clarify": {"slot": "customer", "options": opts}}
 
@@ -2003,16 +2045,21 @@ def udhaar_section():
 
     t_add, t_pay, t_due, t_rm = st.tabs(["Add udhaar", "Record payment", "Change return date", "Remove from list"])
     with t_add:
-        names = [c["name"] for c in get_customers()]
-        who = st.selectbox("Customer", names + ["+ New customer"], key="ud_who")
-        new_name = st.text_input("New customer name", key="ud_new").strip().title() if who == "+ New customer" else ""
+        customers = get_customers()
+        customer_options = {customer_label(c): c["customer_id"] for c in customers}
+        customer_options["+ New customer"] = None
+        who = st.selectbox("Customer", list(customer_options), key="ud_who")
+        is_new_customer = who == "+ New customer"
+        new_name = st.text_input("New customer name", key="ud_new").strip() if is_new_customer else ""
+        new_phone = st.text_input("Phone (optional)", key="ud_new_phone").strip() if is_new_customer else ""
         c1, c2, c3 = st.columns(3)
         amt = c1.number_input("Amount (PKR)", min_value=0.0, step=100.0, key="ud_amt")
         taken = c2.date_input("Date taken", value=date.today(), key="ud_taken")
         due = c3.date_input("Return by", value=date.today() + timedelta(days=DEFAULT_CREDIT_DAYS), key="ud_due")
         note = st.text_input("Note (optional)", key="ud_note", placeholder="e.g. ration, shaadi ka saman")
         if st.button("Preview udhaar entry", type="primary", key="ud_add_btn"):
-            name = new_name if who == "+ New customer" else who
+            selected_customer_id = customer_options[who]
+            name = new_name if is_new_customer else customer_by_id(selected_customer_id)["name"]
             if not name:
                 st.error("Customer ka naam likhein.")
             elif amt <= 0:
@@ -2020,9 +2067,9 @@ def udhaar_section():
             elif due < taken:
                 st.error("Return date, taken date se pehle nahi ho sakti.")
             else:
-                existing = find_customer_exact(name)
-                stage({"type": "udhaar_add", "customer_id": existing["customer_id"] if existing else None,
-                       "customer_new": name, "amount": amt, "txn_date": taken.isoformat(), "due_date": due.isoformat(),
+                stage({"type": "udhaar_add", "customer_id": selected_customer_id,
+                       "customer_new": name if is_new_customer else None, "customer_phone": new_phone,
+                       "amount": amt, "txn_date": taken.isoformat(), "due_date": due.isoformat(),
                        "note": note, "summary": f"Udhaar added: {name} {money(amt)} (return by {due})"},
                       f"Udhaar preview: {name} ko {money(amt)}, liya {taken}, wapsi {due}.")
     with t_pay:
@@ -2074,31 +2121,51 @@ def udhaar_section():
             stage({"type": "udhaar_archive", "ids": paid_ids, "summary": f"Removed {len(paid_ids)} paid udhaar entries"},
                   f"Preview: {len(paid_ids)} paid entries list se hat jayengi (history save rehti hai).")
 
+    with st.expander("Add customer"):
+        with st.form("customer_form", clear_on_submit=True):
+            customer_name_input = st.text_input("Customer name")
+            customer_phone_input = st.text_input("Phone (optional)")
+            if st.form_submit_button("Save customer"):
+                name = customer_name_input.strip()
+                if not name:
+                    st.error("Customer ka naam likhein.")
+                else:
+                    with closing(connect()) as conn:
+                        customer_id = insert_id(
+                            conn,
+                            "INSERT INTO customers(name,phone) VALUES(?,?)",
+                            (name, customer_phone_input.strip()),
+                            "customer_id",
+                        )
+                        conn.commit()
+                    st.success(f"Customer saved as #{customer_id}.")
+                    st.rerun()
+
     with st.expander("Customer balances and WhatsApp reminders"):
         bal = balances_df()
         if bal.empty:
             st.info("Abhi koi customer nahi hai.")
         else:
             st.dataframe(bal, width="stretch", hide_index=True)
-            who = st.selectbox("Customer", bal["Customer"], key="wa_who")
-            row = bal[bal["Customer"] == who].iloc[0]
+            labels = {
+                f"{row['Customer']} — {row['Phone'] or 'no phone'} (#{int(row['ID'])})": int(row["ID"])
+                for row in bal.to_dict("records")
+            }
+            who = st.selectbox("Customer", list(labels), key="wa_who")
+            customer_id = labels[who]
+            row = bal[bal["ID"] == customer_id].iloc[0]
             with st.form("phone_form"):
                 phone = st.text_input("WhatsApp number (e.g. 0300 1234567)", value=row["Phone"] or "")
                 if st.form_submit_button("Save number"):
                     with closing(connect()) as conn:
-                        conn.execute("UPDATE customers SET phone=? WHERE name=?", (phone.strip(), who))
+                        conn.execute("UPDATE customers SET phone=? WHERE customer_id=?", (phone.strip(), customer_id))
                         conn.commit()
                     st.rerun()
             if row["Balance"] > 0:
-                msg = (f"Assalam o Alaikum {who}, aap ka {money(row['Balance'])} udhaar baqi hai. "
+                msg = (f"Assalam o Alaikum {row['Customer']}, aap ka {money(row['Balance'])} udhaar baqi hai. "
                        "Jab suhoolat ho ada kar dein. Shukriya!")
                 st.code(msg, language=None)
                 st.link_button("Open WhatsApp reminder", whatsapp_link(row["Phone"], msg))
-
-
-def find_customer_exact(name):
-    rows = query("SELECT * FROM customers WHERE lower(name)=lower(?)", (name,))
-    return rows[0] if rows else None
 
 
 def records_tab():

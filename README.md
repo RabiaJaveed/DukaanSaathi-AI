@@ -27,7 +27,7 @@ Many small retailers still run their shops with handwritten registers and mental
 - **Shop-data RAG assistant:** ask which products sell most or what to replenish; it retrieves
   your saved sales and stock data for its suggestions, with a local analysis fallback.
 - **Udhaar tracker:** add udhaar with the date taken and a return-by date, see each entry as Pending, Partial, Overdue or Paid, record a payment against a specific entry or mark it fully paid, change a return date, and remove paid entries from the list (history is kept). Wrongly entered unpaid entries can be deleted. Every change is previewed and can be undone.
-- **Records:** udhaar tracker, inventory, transaction history, manual expense and add-stock forms, and CSV export for udhaar, inventory and transactions.
+- **Records:** add customers (including duplicate names, distinguished by phone and customer ID), udhaar tracker, inventory, transaction history, manual expense and add-stock forms, and CSV export for udhaar, inventory and transactions.
 - **WhatsApp reminders:** save a customer's number and open a ready-to-send udhaar reminder.
 - **About pages:** problem, agents, workflow, database and technology inside the app.
 - **Works without an API key:** a rule-based Roman Urdu parser is built in. Add a Groq key for more flexible language understanding (validated with a strict Pydantic schema).
