@@ -864,14 +864,77 @@ def handle_message(text):
     process_result(run_agents(text=text), text)
 
 
+PAGES = ["Chat", "Dashboard", "Records", "About"]
+ICONS = {"Chat": "💬", "Dashboard": "📊", "Records": "📒", "About": "ℹ️"}
+WELCOME = ("Assalam o Alaikum! Aap Roman Urdu ya English mein likh sakte hain.\n\nTry: 'Ali ko 3 oil udhaar diya', "
+           "'Sara ne 500 diye', '2000 ka expense', 'oil stock kitna hai?'")
+MAX_VISIBLE_MESSAGES = 40
+
+CSS = """
+<style>
+.block-container{padding-top:1.3rem;max-width:1200px}
+footer{visibility:hidden}
+.brand{display:flex;align-items:center;gap:14px;background:linear-gradient(110deg,#0b6241,#14825a);
+ color:#fff;padding:14px 18px;border-radius:16px;margin-bottom:14px}
+.brand .logo{font-size:28px;background:#ffffff26;border-radius:12px;width:48px;height:48px;
+ display:grid;place-items:center;flex:none}
+.brand .t{font-size:1.45rem;font-weight:800;line-height:1.1}
+.brand .s{opacity:.85;font-size:.85rem;margin-top:2px}
+[data-testid="stMetric"]{border:1px solid rgba(128,128,128,.25);border-radius:14px;padding:12px 14px;
+ background:rgba(27,152,101,.07)}
+div.stButton>button,div.stDownloadButton>button,div.stLinkButton>a{border-radius:10px;font-weight:600}
+[data-testid="stChatMessage"]{border-radius:14px}
+@media(max-width:640px){.brand .t{font-size:1.15rem}.block-container{padding-left:.8rem;padding-right:.8rem}}
+</style>
+"""
+
+
+def inject_css():
+    st.markdown(CSS, unsafe_allow_html=True)
+
+
+def fmt(text):
+    """Keep line breaks: Markdown needs two trailing spaces for a new line."""
+    return text.replace("\n", "  \n")
+
+
+def set_page(page):
+    cur = st.session_state.get("cur_page", "Chat")
+    if page != cur:
+        st.session_state.history = (st.session_state.history + [cur])[-20:]
+    st.session_state.cur_page = st.session_state.page = page
+
+
+def nav_changed():
+    page = st.session_state.page
+    if page is None:  # tapping the active button again would deselect it
+        page = st.session_state.cur_page
+    set_page(page)
+
+
+def go_back():
+    if st.session_state.history:
+        prev = st.session_state.history.pop()
+        st.session_state.cur_page = st.session_state.page = prev
+
+
+def clear_chat():
+    st.session_state.messages = [{"role": "assistant", "content": WELCOME}]
+    st.session_state.pending = st.session_state.clarify = None
+
+
+def load_sample():
+    seed_demo_data()
+
+
 def render_pending():
     pend = st.session_state.pending
     if not pend:
         return
     with st.container(border=True):
         st.markdown("**Confirm change**")
-        st.write(pend["preview"])
-        c1, c2, _ = st.columns([1, 1, 4])
+        st.markdown(fmt(pend["preview"]))
+        c1, c2, _ = st.columns([1.3, 1, 4])
         if c1.button("Confirm & Save", type="primary"):
             msg = execute_action(pend["action"], pend["raw"], pend["agents"])
             st.session_state.pending = None
@@ -884,25 +947,31 @@ def render_pending():
 
 
 def chat_tab():
+    if not query("SELECT 1 FROM products LIMIT 1"):
+        with st.container(border=True):
+            st.markdown("**Welcome! Your shop is empty.**")
+            st.write("Load a sample shop to try the app, or add your own products under Records, then Inventory.")
+            st.button("Load sample shop data", type="primary", on_click=load_sample, key="empty_load")
     quick = [("Subah ka Hisaab", "Subah ka hisaab"), ("Low Stock", "Low stock check"), ("Udhaar List", "Udhaar list"),
              ("5,000 Budget Advice", "5000 budget advice"), ("Aaj ki Sales", "Aaj ki sales")]
     for col, (label, text) in zip(st.columns(len(quick)), quick):
         if col.button(label, key="quick_" + label, width="stretch"):
             st.session_state.queued = text
             st.rerun()
-    for m in st.session_state.messages:
-        with st.chat_message(m["role"]):
-            st.write(m["content"])
+    msgs = st.session_state.messages
+    if len(msgs) > MAX_VISIBLE_MESSAGES:
+        st.caption(f"Showing the latest {MAX_VISIBLE_MESSAGES} messages. Use Clear chat in the menu to start fresh.")
+    for m in msgs[-MAX_VISIBLE_MESSAGES:]:
+        with st.chat_message(m["role"], avatar="🛍" if m["role"] == "assistant" else "🧑‍💼"):
+            st.markdown(fmt(m["content"]))
             t = m.get("trail")
-            if t:
-                with st.expander("Agent trail"):
-                    st.write(f"Agents: {', '.join(t['agents']) or 'none'}  \nIntent: {t['intent']}  \n"
-                             f"Understood by: {t['source']} (confidence {t['confidence']:.0%})")
+            if t and t["agents"]:
+                st.caption("🤖 " + " + ".join(t["agents"]) + f"  ·  understood by {t['source']} ({t['confidence']:.0%})")
     clar = st.session_state.clarify
     if clar:
         st.info("Clarification chahiye: ek option chunein.")
         for opt in clar["options"]:
-            if st.button(opt["label"], key=f"opt_{clar['slot']}_{opt['value']}"):
+            if st.button(opt["label"], key=f"opt_{clar['slot']}_{opt['value']}", width="stretch"):
                 intent = apply_choice(clar["intent"], clar["slot"], opt["value"])
                 add_message("user", opt["label"])
                 process_result(run_agents(intent=intent), clar["raw"])
@@ -914,24 +983,43 @@ def dashboard_tab():
     exp = day_total("expenses", "expense_date", "amount", today())
     bal = balances_df()
     owing = bal[bal["Balance"] > 0]
-    low = sum(1 for s in stock_status() if s["urgent"])
+    status = stock_status()
+    low = [s for s in status if s["urgent"]]
     a, b, c, d = st.columns(4)
     a.metric("Today's sales", money(sales))
     b.metric("Today's expenses", money(exp))
     c.metric("Pending udhaar", money(owing["Balance"].sum()), f"{len(owing)} customers", delta_color="off")
-    d.metric("Low stock alerts", low)
+    d.metric("Low stock alerts", len(low))
+    left, right = st.columns(2)
     since = (date.today() - timedelta(days=6)).isoformat()
     df = query_df("SELECT sale_date AS Date, SUM(total_amount) AS Sales FROM sales "
                   "WHERE sale_date>=? AND status='confirmed' GROUP BY sale_date", (since,))
-    if df.empty:
-        st.info("Abhi sales ka data nahi hai.")
-    else:
-        st.plotly_chart(px.bar(df, x="Date", y="Sales", title="Last 7 days sales"), width="stretch")
+    with left:
+        if df.empty:
+            st.info("Abhi sales ka data nahi hai.")
+        else:
+            st.plotly_chart(px.bar(df, x="Date", y="Sales", title="Last 7 days sales"), width="stretch")
     stock = pd.DataFrame([{"Product": s["row"]["name"], "Stock": s["row"]["stock_qty"], "Minimum": s["row"]["min_stock"]}
-                          for s in stock_status()])
-    if not stock.empty:
-        st.plotly_chart(px.bar(stock, x="Product", y=["Stock", "Minimum"], barmode="group",
-                               title="Stock vs minimum level"), width="stretch")
+                          for s in status])
+    with right:
+        if not stock.empty:
+            st.plotly_chart(px.bar(stock, x="Product", y=["Stock", "Minimum"], barmode="group",
+                                   title="Stock vs minimum level"), width="stretch")
+    l2, r2 = st.columns(2)
+    with l2:
+        st.subheader("Low stock")
+        if low:
+            st.dataframe(pd.DataFrame([{"Product": s["row"]["name"], "Stock": s["row"]["stock_qty"],
+                                        "Minimum": s["row"]["min_stock"]} for s in low]),
+                         width="stretch", hide_index=True)
+        else:
+            st.success("Sab cheezon ka stock theek hai.")
+    with r2:
+        st.subheader("Top udhaar")
+        if owing.empty:
+            st.success("Koi udhaar baqi nahi.")
+        else:
+            st.dataframe(owing[["Customer", "Balance"]].head(5), width="stretch", hide_index=True)
 
 
 def records_tab():
@@ -1058,30 +1146,35 @@ def about_tab():
 def main():
     st.set_page_config(page_title="DukaanSaathi AI", page_icon="🛍", layout="wide")
     init_db()
-    st.session_state.setdefault("messages", [{"role": "assistant", "content":
-        "Assalam o Alaikum! Aap Roman Urdu ya English mein likh sakte hain.\n\nTry: 'Ali ko 3 oil udhaar diya', "
-        "'Sara ne 500 diye', '2000 ka expense', 'oil stock kitna hai?'"}])
+    inject_css()
+    st.session_state.setdefault("messages", [{"role": "assistant", "content": WELCOME}])
+    st.session_state.setdefault("page", "Chat")
+    st.session_state.setdefault("cur_page", "Chat")
+    st.session_state.setdefault("history", [])
     for key in ("pending", "clarify"):
         st.session_state.setdefault(key, None)
+    page = st.session_state.page or st.session_state.cur_page
 
     with st.sidebar:
-        st.title("DukaanSaathi AI")
+        st.markdown("### 🛍 DukaanSaathi AI")
         st.caption("Har dukaan ka digital dimagh")
-        st.write("Language model: " + ("Groq connected" if llm_client() else "Rule-based mode (no GROQ_API_KEY)"))
-        st.write("Agent routing: " + ("LangGraph" if StateGraph else "Built-in router"))
+        for p in PAGES:
+            st.button(f"{ICONS[p]}  {p}", key=f"side_{p}", on_click=set_page, args=(p,), width="stretch",
+                      type="primary" if page == p else "secondary")
+        st.divider()
         last = last_undoable()
-        if st.button("Undo latest change", disabled=last is None):
+        if st.button("↩ Undo latest change", disabled=last is None, width="stretch"):
             add_message("assistant", undo_latest())
             st.session_state.pending = st.session_state.clarify = None
             st.rerun()
         if last:
             st.caption("Latest: " + last["action_taken"])
+        st.button("🧹 Clear chat", on_click=clear_chat, width="stretch")
+        st.divider()
+        st.caption("Language model: " + ("Groq connected" if llm_client() else "Rule-based mode (no GROQ_API_KEY)"))
+        st.caption("Agent routing: " + ("LangGraph" if StateGraph else "Built-in router"))
         if not query("SELECT 1 FROM products LIMIT 1"):
-            if st.button("Load sample shop data"):
-                seed_demo_data()
-                st.rerun()
-        else:
-            st.caption("Shop data is loaded. Use Reset below to start again.")
+            st.button("Load sample shop data", on_click=load_sample, key="side_load")
         with st.expander("Reset data"):
             st.caption("This deletes every product, sale, expense and customer record.")
             sure = st.checkbox("Yes, delete everything")
@@ -1094,22 +1187,20 @@ def main():
                 st.session_state.pending = st.session_state.clarify = None
                 st.rerun()
 
-    prompt = st.chat_input("Masalan: Ali ko 3 oil udhaar diya")
-    text = prompt or st.session_state.pop("queued", None)
+    prompt = st.chat_input("Masalan: Ali ko 3 oil udhaar diya") if page == "Chat" else None
+    text = prompt or (st.session_state.pop("queued", None) if page == "Chat" else None)
     if text:
         handle_message(text)
 
-    st.title("🛍 DukaanSaathi AI")
+    st.markdown('<div class="brand"><div class="logo">🛍</div><div><div class="t">DukaanSaathi AI</div>'
+                '<div class="s">Har dukaan ka digital dimagh</div></div></div>', unsafe_allow_html=True)
     render_pending()
-    tabs = st.tabs(["Chat", "Dashboard", "Records", "About"])
-    with tabs[0]:
-        chat_tab()
-    with tabs[1]:
-        dashboard_tab()
-    with tabs[2]:
-        records_tab()
-    with tabs[3]:
-        about_tab()
+    back_col, nav_col = st.columns([1, 6], vertical_alignment="center")
+    back_col.button("← Back", on_click=go_back, disabled=not st.session_state.history, width="stretch")
+    with nav_col:
+        st.segmented_control("Menu", PAGES, key="page", on_change=nav_changed, selection_mode="single",
+                             format_func=lambda p: f"{ICONS[p]} {p}", label_visibility="collapsed")
+    {"Chat": chat_tab, "Dashboard": dashboard_tab, "Records": records_tab, "About": about_tab}[page]()
 
 
 if __name__ == "__main__":
