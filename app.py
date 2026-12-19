@@ -1,0 +1,1116 @@
+"""
+DukaanSaathi AI - Har Dukaan Ka Digital Dimagh
+Chat-first business and inventory assistant for small Pakistani shopkeepers.
+Record sales, expenses, udhaar (credit) and stock in English, Urdu or Roman Urdu.
+
+Run locally:  streamlit run app.py
+"""
+import copy
+import difflib
+import json
+import os
+import random
+import re
+import sqlite3
+from contextlib import closing
+from datetime import date, datetime, timedelta
+from typing import List, Literal, Optional, TypedDict
+from urllib.parse import quote
+
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+from pydantic import BaseModel, Field, ValidationError
+
+try:
+    from groq import Groq
+except ImportError:  # the app still works with the built-in rule-based parser
+    Groq = None
+
+try:
+    from langgraph.graph import END, StateGraph
+except ImportError:  # the app falls back to a plain Python router
+    StateGraph = None
+
+try:
+    from rapidfuzz import fuzz
+
+    def ratio(a, b):
+        return fuzz.ratio(a, b)
+except ImportError:  # slower but dependency-free fuzzy matching
+    def ratio(a, b):
+        return difflib.SequenceMatcher(None, a, b).ratio() * 100
+
+DB_PATH = os.getenv("DUKAAN_DB", "dukaansaathi.db")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS products(
+    product_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE NOT NULL,
+    aliases TEXT DEFAULT '',
+    category TEXT DEFAULT 'General',
+    unit TEXT DEFAULT 'pcs',
+    stock_qty REAL DEFAULT 0,
+    min_stock REAL DEFAULT 0,
+    cost_price REAL DEFAULT 0,
+    sale_price REAL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS customers(
+    customer_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE NOT NULL,
+    phone TEXT DEFAULT '',
+    credit_limit REAL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sales(
+    sale_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_date TEXT NOT NULL,
+    total_amount REAL NOT NULL,
+    payment_type TEXT NOT NULL,
+    customer_id INTEGER REFERENCES customers(customer_id),
+    status TEXT DEFAULT 'confirmed'
+);
+CREATE TABLE IF NOT EXISTS sale_items(
+    sale_item_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_id INTEGER NOT NULL REFERENCES sales(sale_id),
+    product_id INTEGER NOT NULL REFERENCES products(product_id),
+    quantity REAL NOT NULL,
+    unit_price REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS expenses(
+    expense_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    expense_date TEXT NOT NULL,
+    category TEXT DEFAULT 'Other',
+    amount REAL NOT NULL,
+    note TEXT DEFAULT '',
+    status TEXT DEFAULT 'confirmed'
+);
+CREATE TABLE IF NOT EXISTS credit_transactions(
+    transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER NOT NULL REFERENCES customers(customer_id),
+    type TEXT NOT NULL CHECK(type IN ('udhaar','payment')),
+    amount REAL NOT NULL,
+    txn_date TEXT NOT NULL,
+    note TEXT DEFAULT '',
+    status TEXT DEFAULT 'confirmed'
+);
+CREATE TABLE IF NOT EXISTS audit_logs(
+    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL,
+    raw_input TEXT DEFAULT '',
+    agent_used TEXT DEFAULT '',
+    action_taken TEXT NOT NULL,
+    reference_id INTEGER,
+    action_type TEXT NOT NULL,
+    payload TEXT DEFAULT '{}',
+    undone INTEGER DEFAULT 0
+);
+"""
+MIGRATIONS = [  # columns added after the first release, so older databases keep working
+    ("sales", "status", "TEXT DEFAULT 'confirmed'"),
+    ("expenses", "status", "TEXT DEFAULT 'confirmed'"),
+    ("credit_transactions", "status", "TEXT DEFAULT 'confirmed'"),
+]
+RESET_TABLES = ("audit_logs", "credit_transactions", "sale_items", "sales", "expenses", "customers", "products")
+EXPENSE_CATEGORIES = ["Shop supplies", "Transport", "Utility bill", "Rent", "Salary", "Other"]
+
+
+# --------------------------------------------------------------------------
+# Database helpers
+# --------------------------------------------------------------------------
+def connect():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def query(sql, args=()):
+    with closing(connect()) as conn:
+        return conn.execute(sql, args).fetchall()
+
+
+def query_df(sql, args=()):
+    with closing(connect()) as conn:
+        return pd.read_sql_query(sql, conn, params=args)
+
+
+def init_db():
+    with closing(connect()) as conn:
+        conn.executescript(SCHEMA)
+        for table, col, definition in MIGRATIONS:
+            cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})")]
+            if col not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+        conn.commit()
+
+
+def money(n):
+    return f"Rs. {float(n):,.0f}"
+
+
+def today():
+    return date.today().isoformat()
+
+
+def seed_demo_data():
+    """Fill an empty database with a small sample shop (for demos and testing)."""
+    if query("SELECT 1 FROM products LIMIT 1"):
+        return False
+    products = [
+        ("Cooking Oil", "cooking oil,tel", "Grocery", "pcs", 4, 10, 450, 500),
+        ("Mustard Oil", "mustard oil,sarson tel", "Grocery", "pcs", 12, 8, 520, 580),
+        ("Sugar", "sugar,cheeni,chini", "Grocery", "kg", 35, 15, 130, 150),
+        ("Tea Packs", "tea,chai,tea pack", "Grocery", "pcs", 6, 12, 350, 400),
+        ("Rice", "rice,chawal", "Grocery", "kg", 50, 15, 210, 250),
+        ("Flour", "atta,flour,aata", "Grocery", "kg", 28, 20, 95, 110),
+    ]
+    customers = [("Ali Raza", 1200), ("Ali Khan", 400), ("Sara", 800), ("Bilal", 250)]
+    rng = random.Random(7)
+    with closing(connect()) as conn:
+        conn.executemany(
+            "INSERT INTO products(name,aliases,category,unit,stock_qty,min_stock,cost_price,sale_price)"
+            " VALUES(?,?,?,?,?,?,?,?)", products)
+        for name, balance in customers:
+            cur = conn.execute("INSERT INTO customers(name) VALUES(?)", (name,))
+            conn.execute("INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note) VALUES(?,?,?,?,?)",
+                         (cur.lastrowid, "udhaar", balance, today(), "Opening balance"))
+        prices = {r["product_id"]: r["sale_price"] for r in conn.execute("SELECT product_id, sale_price FROM products")}
+        for days_ago in range(6, 0, -1):
+            d = (date.today() - timedelta(days=days_ago)).isoformat()
+            lines = [(pid, rng.randint(0, 3), pr) for pid, pr in prices.items()]
+            lines = [(pid, q, pr) for pid, q, pr in lines if q]
+            if lines:
+                cur = conn.execute("INSERT INTO sales(sale_date,total_amount,payment_type) VALUES(?,?,?)",
+                                   (d, sum(q * pr for _, q, pr in lines), "cash"))
+                conn.executemany("INSERT INTO sale_items(sale_id,product_id,quantity,unit_price) VALUES(?,?,?,?)",
+                                 [(cur.lastrowid, pid, q, pr) for pid, q, pr in lines])
+        conn.commit()
+    return True
+
+
+def reset_database(load_sample=True):
+    """Delete ALL records, then optionally reload the sample shop."""
+    with closing(connect()) as conn:
+        for table in RESET_TABLES:
+            conn.execute(f"DELETE FROM {table}")
+        conn.execute("DELETE FROM sqlite_sequence")
+        conn.commit()
+    return seed_demo_data() if load_sample else False
+
+
+def get_products():
+    return query("SELECT * FROM products ORDER BY name")
+
+
+def get_customers():
+    return query("SELECT * FROM customers ORDER BY name")
+
+
+def product_by_id(pid):
+    rows = query("SELECT * FROM products WHERE product_id=?", (pid,))
+    return rows[0] if rows else None
+
+
+def customer_by_id(cid):
+    rows = query("SELECT * FROM customers WHERE customer_id=?", (cid,))
+    return rows[0] if rows else None
+
+
+def customer_balance(customer_id):
+    return query(
+        "SELECT COALESCE(SUM(CASE WHEN type='udhaar' THEN amount ELSE -amount END),0) AS b "
+        "FROM credit_transactions WHERE customer_id=? AND status='confirmed'", (customer_id,))[0]["b"]
+
+
+def balances_df():
+    return query_df(
+        "SELECT c.name AS Customer, c.phone AS Phone, "
+        "COALESCE(SUM(CASE WHEN t.type='udhaar' THEN t.amount ELSE -t.amount END),0) AS Balance "
+        "FROM customers c LEFT JOIN credit_transactions t "
+        "ON t.customer_id=c.customer_id AND t.status='confirmed' GROUP BY c.customer_id ORDER BY Balance DESC")
+
+
+def day_total(table, date_col, amount_col, day):
+    return query(f"SELECT COALESCE(SUM({amount_col}),0) AS t FROM {table} WHERE {date_col}=? AND status='confirmed'",
+                 (day,))[0]["t"]
+
+
+def avg_daily_sales(product_id, days=14):
+    since = (date.today() - timedelta(days=days)).isoformat()
+    row = query("SELECT COALESCE(SUM(si.quantity),0) AS q FROM sale_items si JOIN sales s ON s.sale_id=si.sale_id "
+                "WHERE si.product_id=? AND s.sale_date>=? AND s.status='confirmed'", (product_id, since))[0]
+    return row["q"] / days
+
+
+def stock_status():
+    """Per-product stock, minimum level, daily demand and estimated days left."""
+    out = []
+    for p in get_products():
+        demand = avg_daily_sales(p["product_id"])
+        days_left = p["stock_qty"] / demand if demand > 0 else None
+        below = p["min_stock"] > 0 and p["stock_qty"] <= p["min_stock"]
+        urgent = below or (days_left is not None and days_left <= 3)
+        margin = (p["sale_price"] - p["cost_price"]) / p["sale_price"] * 100 if p["sale_price"] else 0
+        out.append({"row": p, "demand": demand, "days_left": days_left, "urgent": urgent, "margin": margin})
+    return out
+
+
+# --------------------------------------------------------------------------
+# Entity matching: products and customers (RapidFuzz + tap-to-clarify)
+# --------------------------------------------------------------------------
+STOP_TOKENS = {"pack", "packs", "packet", "packets", "pcs", "kg", "the", "and"}
+COMMAND_WORDS = {"udhaar", "udhar", "diya", "diye", "sale", "becha", "bechi", "kharcha", "budget", "khareed",
+                 "kharid", "stock", "kitna", "hain", "hai", "aaj", "list", "check", "low", "advice", "credit"}
+UNIT_WORDS = r"(?:x|pcs|piece|pieces|kg|packet|packets|pack|packs|bori|dabba|dabbe)"
+
+
+def alias_index():
+    idx = {}
+    for p in get_products():
+        names = {p["name"].lower()} | {a.strip().lower() for a in (p["aliases"] or "").split(",") if a.strip()}
+        names |= {t for t in re.findall(r"[a-z]+", p["name"].lower()) if len(t) >= 3 and t not in STOP_TOKENS}
+        for n in names:
+            idx.setdefault(n, set()).add(p["product_id"])
+    return idx
+
+
+def find_items(text):
+    """Find products in free text. Each hit lists every product it could mean."""
+    low = " " + re.sub(r"[^a-z0-9. ]", " ", text.lower()) + " "
+    idx = alias_index()
+    work, spans = low, []
+
+    def claim(alias, start, end):
+        nonlocal work
+        spans.append((start, end, alias))
+        work = work[:start] + " " * (end - start) + work[end:]
+
+    for alias in sorted(idx, key=len, reverse=True):  # longest names first, so "cooking oil" beats "oil"
+        m = re.search(rf"(?<![a-z]){re.escape(alias)}(?![a-z])", work)
+        while m:
+            claim(alias, m.start(), m.end())
+            m = re.search(rf"(?<![a-z]){re.escape(alias)}(?![a-z])", work)
+    for m in list(re.finditer(r"[a-z]{4,}", work)):  # spelling variants, e.g. "cheni"
+        word = m.group(0)
+        if word in COMMAND_WORDS:
+            continue
+        best = max(idx, key=lambda a: ratio(word, a))
+        if ratio(word, best) >= 88:
+            claim(best, m.start(), m.end())
+
+    items = []
+    for start, end, alias in sorted(spans):  # left to right, so each number is used once
+        qty = 1.0
+        q = re.search(rf"(\d+(?:\.\d+)?)\s*{UNIT_WORDS}?\s*$", low[:start])  # "3 oil", "2 kg sugar"
+        if q:
+            qty = float(q.group(1))
+            low = low[:q.start()] + " " * (q.end() - q.start()) + low[q.end():]
+        else:  # "sugar 2 kg": a number after the name counts if it has a unit or is small
+            a = re.match(rf"\s*(\d+(?:\.\d+)?)\s*({UNIT_WORDS})?(?![a-z0-9])", low[end:])
+            if a and (a.group(2) or float(a.group(1)) <= 100):
+                qty = float(a.group(1))
+                low = low[:end] + " " * a.end() + low[end + a.end():]
+        cands = sorted(idx[alias])
+        pid = cands[0] if len(cands) == 1 else None
+        p = product_by_id(pid) if pid else None
+        items.append({"product_id": pid, "name": p["name"] if p else None, "qty": qty,
+                      "candidates": [] if pid else cands, "alias": alias})
+    return items
+
+
+def resolve_customer(text, hint=None):
+    """Return {'status': ok|ambiguous|new|none, 'ids': [...], 'name': str}."""
+    customers, low = get_customers(), text.lower()
+    full = [c for c in customers if re.search(rf"(?<![a-z]){re.escape(c['name'].lower())}(?![a-z])", low)]
+    if full:
+        best = max(len(c["name"]) for c in full)
+        full = [c for c in full if len(c["name"]) == best]
+        if len(full) == 1:
+            return {"status": "ok", "ids": [full[0]["customer_id"]], "name": full[0]["name"]}
+    words = re.findall(r"[a-z]+", (hint or "").lower())
+    if not words:
+        m = re.search(r"\b([a-z]{2,20})\s+(?:ko|ne)\b", low)
+        words = [m.group(1)] if m else []
+    if words:
+        def fits(c):
+            toks = re.findall(r"[a-z]+", c["name"].lower())
+            return all(any(ratio(w, t) >= 85 for t in toks) for w in words)
+        matches = [c for c in customers if fits(c)]
+        if len(matches) == 1:
+            return {"status": "ok", "ids": [matches[0]["customer_id"]], "name": matches[0]["name"]}
+        if len(matches) > 1:
+            return {"status": "ambiguous", "ids": [c["customer_id"] for c in matches], "name": " ".join(words).title()}
+        return {"status": "new", "ids": [], "name": " ".join(words).title()}
+    seen = set(re.findall(r"[a-z]+", low))
+    matches = [c for c in customers if any(t in seen for t in re.findall(r"[a-z]{3,}", c["name"].lower()))]
+    if len(matches) == 1:
+        return {"status": "ok", "ids": [matches[0]["customer_id"]], "name": matches[0]["name"]}
+    if len(matches) > 1:
+        return {"status": "ambiguous", "ids": [c["customer_id"] for c in matches], "name": ""}
+    return {"status": "none", "ids": [], "name": ""}
+
+
+# --------------------------------------------------------------------------
+# Language understanding: Groq + Pydantic schema first, rule-based fallback
+# --------------------------------------------------------------------------
+class LLMItem(BaseModel):
+    product: str
+    qty: float = 1
+
+
+class LLMIntent(BaseModel):
+    intent: Literal["sale", "expense", "payment", "balance", "low_stock", "stock_query", "restock_advice",
+                    "summary", "udhaar_list", "sales_today", "other"]
+    customer: Optional[str] = None
+    items: List[LLMItem] = Field(default_factory=list)
+    amount: Optional[float] = None
+    payment: Optional[Literal["cash", "udhaar"]] = None
+    budget: Optional[float] = None
+    category: Optional[str] = None
+    confidence: float = 0.8
+
+
+def new_intent(kind="other", **kw):
+    d = {"intent": kind, "customer_id": None, "customer_candidates": [], "customer_new": None, "items": [],
+         "amount": None, "payment": None, "budget": None, "category": None, "source": "rules", "confidence": 0.7}
+    d.update(kw)
+    return d
+
+
+def attach_customer(d, res):
+    if res["status"] == "ok":
+        d["customer_id"] = res["ids"][0]
+    elif res["status"] == "ambiguous":
+        d["customer_candidates"] = res["ids"]
+    elif res["status"] == "new":
+        d["customer_new"] = res["name"]
+    return d
+
+
+def get_api_key():
+    key = os.getenv("GROQ_API_KEY")
+    if key:
+        return key
+    try:
+        return st.secrets["GROQ_API_KEY"]
+    except Exception:
+        return None
+
+
+def llm_client():
+    key = get_api_key()
+    return Groq(api_key=key) if (Groq and key) else None
+
+
+def llm_parse(text):
+    client = llm_client()
+    if not client:
+        return None
+    system = (
+        "You read messages from a Pakistani shopkeeper (English, Urdu or Roman Urdu) and return ONLY JSON with keys: "
+        'intent ("sale","expense","payment","balance","low_stock","stock_query","restock_advice","summary",'
+        '"udhaar_list","sales_today" or "other"), customer (string or null), items (list of {"product": string, '
+        '"qty": number}), amount (number or null), payment ("cash","udhaar" or null), budget (number or null), '
+        "category (string or null), confidence (0 to 1). A customer taking goods on credit is a sale with "
+        "payment=udhaar. A customer paying back money is intent payment. Never calculate totals. "
+        "Known products: " + ", ".join(p["name"] for p in get_products()))
+    try:
+        resp = client.chat.completions.create(
+            model=GROQ_MODEL, temperature=0, response_format={"type": "json_object"},
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": text}])
+        res = LLMIntent.model_validate(json.loads(resp.choices[0].message.content))
+    except (ValidationError, ValueError, Exception):
+        return None
+    if res.confidence < 0.5:
+        return None
+    d = new_intent(res.intent, amount=res.amount, payment=res.payment, budget=res.budget,
+                   category=res.category, source="groq", confidence=res.confidence)
+    for it in res.items:
+        for hit in find_items(it.product):
+            hit["qty"] = it.qty
+            d["items"].append(hit)
+    if res.customer:
+        attach_customer(d, resolve_customer(res.customer, hint=res.customer))
+    return d
+
+
+def rule_parse(text):
+    low = text.lower()
+    nums = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", low) if re.search(r"\d", n)]
+    items = find_items(text)
+    cust = resolve_customer(text)
+    d = new_intent(items=items)
+    has_cust = cust["status"] in ("ok", "ambiguous")
+
+    if re.search(r"khareed|kharid|budget|restock|kya lun|kya len|kya khareed", low) and nums:
+        d.update(intent="restock_advice", budget=nums[0])
+    elif re.search(r"subah|morning|hisaab|hisab|summary|daily report", low):
+        d["intent"] = "summary"
+    elif re.search(r"udhaar list|credit list|khata list|sab ka udhaar|all udhaar", low) or low.strip() == "khata":
+        d["intent"] = "udhaar_list"
+    elif items and re.search(r"stock|kitna|how many|available|quantity|kitne", low) and not re.search(r"udhaar|udhar", low):
+        d["intent"] = "stock_query"
+    elif re.search(r"low stock|stock check|khatam|shortage|kam ho", low):
+        d["intent"] = "low_stock"
+    elif re.search(r"udhaar|udhar|credit", low) and (items or nums) and not re.search(r"kitna|balance|baqi|baaki", low):
+        attach_customer(d, cust)
+        d.update(intent="sale", payment="udhaar", amount=None if items else nums[0])
+    elif re.search(r"kitna|balance|baqi|baaki|kitne", low) and has_cust:
+        attach_customer(d, cust)
+        d["intent"] = "balance"
+    elif re.search(r"diye|diya|dia|ada|wapis|wapas|jama|payment|paid|repay", low) and nums and cust["status"] != "none":
+        attach_customer(d, cust)
+        d.update(intent="payment", amount=nums[0])
+    elif re.search(r"kharcha|expense|bill|kiraya|rent|bijli|salary|tankhwah|transport|petrol", low) and nums:
+        cat = ("Transport" if re.search(r"transport|petrol|delivery", low) else
+               "Utility bill" if re.search(r"bijli|electric|bill", low) else
+               "Rent" if re.search(r"rent|kiraya", low) else
+               "Salary" if re.search(r"salary|tankhwah", low) else "Other")
+        d.update(intent="expense", amount=nums[0], category=cat)
+    elif not nums and re.search(r"(aaj|today).*(sale|bikri)|bikri|total sale|sales? kitni", low):
+        d["intent"] = "sales_today"
+    elif re.search(r"sale|bech|bik|sold", low) and (items or nums):
+        d.update(intent="sale", payment="cash", amount=None if items else nums[0])
+    return d
+
+
+def parse_intent(text):
+    return llm_parse(text) or rule_parse(text)
+
+
+# --------------------------------------------------------------------------
+# Audit log, actions and undo (the only code that writes business records)
+# --------------------------------------------------------------------------
+def audit(conn, raw, agents, desc, ref, kind, payload):
+    conn.execute(
+        "INSERT INTO audit_logs(timestamp,raw_input,agent_used,action_taken,reference_id,action_type,payload) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (datetime.now().isoformat(timespec="seconds"), raw, ", ".join(agents or []), desc, ref, kind, json.dumps(payload)))
+
+
+def execute_action(action, raw="", agents=None):
+    with closing(connect()) as conn:
+        kind = action["type"]
+        if kind == "sale":
+            cust_id = action.get("customer_id")
+            if not cust_id and action.get("customer_new"):
+                conn.execute("INSERT OR IGNORE INTO customers(name) VALUES(?)", (action["customer_new"],))
+                cust_id = conn.execute("SELECT customer_id FROM customers WHERE lower(name)=lower(?)",
+                                       (action["customer_new"],)).fetchone()["customer_id"]
+            cur = conn.execute("INSERT INTO sales(sale_date,total_amount,payment_type,customer_id) VALUES(?,?,?,?)",
+                               (today(), action["total"], action["payment"], cust_id))
+            sale_id, credit_id, lines = cur.lastrowid, None, []
+            for it in action["items"]:
+                conn.execute("INSERT INTO sale_items(sale_id,product_id,quantity,unit_price) VALUES(?,?,?,?)",
+                             (sale_id, it["product_id"], it["qty"], it["price"]))
+                conn.execute("UPDATE products SET stock_qty=MAX(stock_qty-?,0) WHERE product_id=?",
+                             (it["qty"], it["product_id"]))
+                lines.append([it["product_id"], it["qty"]])
+            if action["payment"] == "udhaar":
+                credit_id = conn.execute(
+                    "INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note) VALUES(?,?,?,?,?)",
+                    (cust_id, "udhaar", action["total"], today(), f"Sale #{sale_id}")).lastrowid
+            audit(conn, raw, agents, action["summary"], sale_id, "sale",
+                  {"sale_id": sale_id, "credit_id": credit_id, "items": lines})
+        elif kind == "expense":
+            eid = conn.execute("INSERT INTO expenses(expense_date,category,amount,note) VALUES(?,?,?,?)",
+                               (today(), action["category"], action["amount"], action.get("note", raw))).lastrowid
+            audit(conn, raw, agents, action["summary"], eid, "expense", {"expense_id": eid})
+        elif kind == "payment":
+            tid = conn.execute(
+                "INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note) VALUES(?,?,?,?,?)",
+                (action["customer_id"], "payment", action["amount"], today(), "Payment received")).lastrowid
+            audit(conn, raw, agents, action["summary"], tid, "payment", {"txn_id": tid})
+        elif kind == "stock_add":
+            conn.execute("UPDATE products SET stock_qty=stock_qty+? WHERE product_id=?",
+                         (action["qty"], action["product_id"]))
+            audit(conn, raw, agents, action["summary"], action["product_id"], "stock_add",
+                  {"product_id": action["product_id"], "qty": action["qty"]})
+        conn.commit()
+    return "Record save ho gaya."
+
+
+def last_undoable():
+    rows = query("SELECT * FROM audit_logs WHERE undone=0 AND action_type IN ('sale','expense','payment','stock_add') "
+                 "ORDER BY log_id DESC LIMIT 1")
+    return rows[0] if rows else None
+
+
+def undo_latest():
+    row = last_undoable()
+    if not row:
+        return "Undo karne ke liye koi record nahi."
+    pl = json.loads(row["payload"])
+    with closing(connect()) as conn:
+        kind = row["action_type"]
+        if kind == "sale":
+            conn.execute("UPDATE sales SET status='reverted' WHERE sale_id=?", (pl["sale_id"],))
+            if pl.get("credit_id"):
+                conn.execute("UPDATE credit_transactions SET status='reverted' WHERE transaction_id=?", (pl["credit_id"],))
+            for pid, qty in pl["items"]:
+                conn.execute("UPDATE products SET stock_qty=stock_qty+? WHERE product_id=?", (qty, pid))
+        elif kind == "expense":
+            conn.execute("UPDATE expenses SET status='reverted' WHERE expense_id=?", (pl["expense_id"],))
+        elif kind == "payment":
+            conn.execute("UPDATE credit_transactions SET status='reverted' WHERE transaction_id=?", (pl["txn_id"],))
+        elif kind == "stock_add":
+            conn.execute("UPDATE products SET stock_qty=MAX(stock_qty-?,0) WHERE product_id=?",
+                         (pl["qty"], pl["product_id"]))
+        conn.execute("UPDATE audit_logs SET undone=1 WHERE log_id=?", (row["log_id"],))
+        audit(conn, "undo", ["Business Manager"], "Reverted: " + row["action_taken"], row["log_id"], "undo", {})
+        conn.commit()
+    return "Undo ho gaya: " + row["action_taken"]
+
+
+# --------------------------------------------------------------------------
+# The three agents. Each returns {"reply", "action", optional "clarify"}.
+# All numbers come from the database, never from the language model.
+# --------------------------------------------------------------------------
+def clarify_product(intent, idx):
+    it = intent["items"][idx]
+    opts = []
+    for pid in it["candidates"]:
+        p = product_by_id(pid)
+        opts.append({"label": f"{p['name']} ({money(p['sale_price'])})", "value": pid})
+    return {"reply": f"'{it['alias']}' se kaun sa product muraad hai? Neeche se chunein.", "action": None,
+            "clarify": {"slot": f"item:{idx}", "options": opts}}
+
+
+def clarify_customer(intent):
+    opts = []
+    for cid in intent["customer_candidates"]:
+        c = customer_by_id(cid)
+        opts.append({"label": f"{c['name']} (udhaar {money(customer_balance(cid))})", "value": cid})
+    return {"reply": "Kaun sa customer? Neeche se chunein.", "action": None,
+            "clarify": {"slot": "customer", "options": opts}}
+
+
+def apply_choice(intent, slot, value):
+    intent = copy.deepcopy(intent)
+    if slot == "customer":
+        intent["customer_id"], intent["customer_candidates"] = value, []
+    else:
+        it = intent["items"][int(slot.split(":")[1])]
+        it["product_id"], it["candidates"], it["name"] = value, [], product_by_id(value)["name"]
+    return intent
+
+
+def customer_name(intent):
+    if intent["customer_id"]:
+        return customer_by_id(intent["customer_id"])["name"]
+    return intent.get("customer_new")
+
+
+def business_manager(intent):
+    kind = intent["intent"]
+    if kind == "udhaar_list":
+        df = balances_df()
+        rows = [f"{r.Customer}: {money(r.Balance)}" for r in df.itertuples() if r.Balance > 0]
+        return {"reply": "Udhaar Khata:\n" + "\n".join(rows) if rows else "Koi udhaar baqi nahi.", "action": None}
+    if kind == "sales_today":
+        return {"reply": f"Aaj ki confirmed sale: {money(day_total('sales', 'sale_date', 'total_amount', today()))}.",
+                "action": None}
+    if kind == "sale":
+        for i, it in enumerate(intent["items"]):
+            if it["product_id"] is None:
+                return clarify_product(intent, i)
+        pay = intent.get("payment") or "cash"
+        if pay == "udhaar":
+            if intent["customer_candidates"]:
+                return clarify_customer(intent)
+            if not (intent["customer_id"] or intent["customer_new"]):
+                return {"reply": "Kis customer ko udhaar diya? Naam likhein, jaise: Ali ko 3 oil udhaar diya.", "action": None}
+        lines, total = [], 0.0
+        for it in intent["items"]:
+            p = product_by_id(it["product_id"])
+            if it["qty"] > p["stock_qty"]:
+                return {"reply": f"{p['name']} ka stock sirf {p['stock_qty']:g} {p['unit']} hai, "
+                                 f"{it['qty']:g} nahi becha ja sakta. Koi change nahi hua.", "action": None}
+            lines.append({"product_id": p["product_id"], "name": p["name"], "qty": it["qty"], "price": p["sale_price"]})
+            total += it["qty"] * p["sale_price"]
+        if not lines:
+            if not intent.get("amount"):
+                return {"reply": "Kitne ki sale hui? Raqam ya cheez likhein.", "action": None}
+            total = float(intent["amount"])
+        cust = customer_name(intent) if pay == "udhaar" else None
+        what = ", ".join(f"{l['qty']:g} x {l['name']}" for l in lines) or "total sale"
+        new = " (naya customer)" if pay == "udhaar" and not intent["customer_id"] else ""
+        tail = f" - {cust}{new} ke khate mein udhaar" if pay == "udhaar" else " - cash"
+        summary = f"{'Credit' if pay == 'udhaar' else 'Cash'} sale: {what} = {money(total)}" + (f" ({cust})" if cust else "")
+        action = {"type": "sale", "items": lines, "total": total, "payment": pay, "summary": summary,
+                  "customer_id": intent["customer_id"], "customer_new": intent["customer_new"]}
+        return {"reply": f"Sale preview: {what} = {money(total)}{tail}.", "action": action}
+    if kind == "expense":
+        amt = float(intent.get("amount") or 0)
+        if amt <= 0:
+            return {"reply": "Kharcha kitna hua? Raqam likhein, jaise: 1500 ka expense transport.", "action": None}
+        cat = intent.get("category") or "Other"
+        return {"reply": f"Expense preview: {cat} {money(amt)}.",
+                "action": {"type": "expense", "amount": amt, "category": cat, "summary": f"Expense {cat}: {money(amt)}"}}
+    if kind in ("payment", "balance"):
+        if intent["customer_candidates"]:
+            return clarify_customer(intent)
+        if not intent["customer_id"]:
+            return {"reply": "Is naam ka customer nahi mila.", "action": None}
+        cust = customer_by_id(intent["customer_id"])
+        bal = customer_balance(cust["customer_id"])
+        if kind == "balance":
+            return {"reply": f"{cust['name']} ka udhaar {money(bal)} hai.", "action": None}
+        if bal <= 0:
+            return {"reply": f"{cust['name']} ka koi udhaar baqi nahi.", "action": None}
+        amt = min(float(intent.get("amount") or 0), bal)
+        if amt <= 0:
+            return {"reply": f"Kitni payment mili? {cust['name']} ke liye amount likhein.", "action": None}
+        return {"reply": f"Repayment preview: {cust['name']} se {money(amt)} wasool. Baqi udhaar {money(bal - amt)} rahega.",
+                "action": {"type": "payment", "customer_id": cust["customer_id"], "amount": amt,
+                           "summary": f"Repayment {cust['name']}: {money(amt)}"}}
+    return {"reply": "Samajh nahi aaya.", "action": None}
+
+
+def inventory_agent(intent):
+    if intent["intent"] == "stock_query":
+        for i, it in enumerate(intent["items"]):
+            if it["product_id"] is None:
+                return clarify_product(intent, i)
+        lines = []
+        for it in intent["items"]:
+            p = product_by_id(it["product_id"])
+            flag = " Minimum se kam hai." if p["min_stock"] > 0 and p["stock_qty"] <= p["min_stock"] else ""
+            lines.append(f"{p['name']}: {p['stock_qty']:g} {p['unit']} (minimum {p['min_stock']:g}).{flag}")
+        return {"reply": "\n".join(lines), "action": None}
+    urgent = [s for s in stock_status() if s["urgent"]]
+    if not urgent:
+        return {"reply": "Sab cheezon ka stock minimum level se upar hai.", "action": None}
+    lines = []
+    for s in urgent:
+        p = s["row"]
+        extra = f", andaza {s['days_left']:.0f} din ka stock" if s["days_left"] is not None else ""
+        lines.append(f"- {p['name']}: {p['stock_qty']:g} {p['unit']} bacha (kam az kam {p['min_stock']:g}){extra}")
+    return {"reply": "Low stock alerts:\n" + "\n".join(lines), "action": None}
+
+
+def advisor_agent(intent):
+    budget = float(intent.get("budget") or 0)
+    if budget <= 0:
+        return {"reply": "Budget kitna hai? Misal: 5000 budget advice.", "action": None}
+    urgent = sorted((s for s in stock_status() if s["urgent"]),
+                    key=lambda s: (s["row"]["stock_qty"] / max(s["row"]["min_stock"], 1), -s["margin"]))
+    remaining, lines = budget, []
+    for s in urgent:
+        p = s["row"]
+        want = max(p["min_stock"] * 2 - p["stock_qty"], 1)
+        qty = min(want, remaining // p["cost_price"] if p["cost_price"] else 0)
+        if qty >= 1:
+            cost = qty * p["cost_price"]
+            remaining -= cost
+            lines.append(f"- {qty:g} {p['unit']} {p['name']} = {money(cost)} (margin {s['margin']:.0f}%)")
+    if not lines:
+        return {"reply": f"Is budget mein koi zaroori cheez nahi aati. Bacha hua budget: {money(remaining)}.", "action": None}
+    reply = f"Budget: {money(budget)}\nPehle yeh khareedein:\n" + "\n".join(lines) + f"\nBachat: {money(remaining)}"
+    client = llm_client()
+    if client:
+        try:
+            resp = client.chat.completions.create(
+                model=GROQ_MODEL, temperature=0.3,
+                messages=[{"role": "user", "content": "In one short Roman Urdu sentence, give a friendly tip for a "
+                           "shopkeeper about this restocking list (do not change any numbers):\n" + reply}])
+            reply += "\n\nTip: " + resp.choices[0].message.content.strip()
+        except Exception:
+            pass
+    return {"reply": reply, "action": None}
+
+
+def daily_summary(intent):
+    sales = day_total("sales", "sale_date", "total_amount", today())
+    exp = day_total("expenses", "expense_date", "amount", today())
+    df = balances_df()
+    top = df.iloc[0] if len(df) and df.iloc[0]["Balance"] > 0 else None
+    low = [s["row"]["name"] for s in stock_status() if s["urgent"]]
+    reply = (f"Aaj ka hisaab:\nSales: {money(sales)}\nExpenses: {money(exp)}\n"
+             f"Net cash movement (sales - expenses): {money(sales - exp)}\n"
+             f"Low-stock items: {', '.join(low) if low else 'None'}\n"
+             f"Top udhaar recovery: {top['Customer'] + ' - ' + money(top['Balance']) if top is not None else 'No pending balances'}.")
+    return {"reply": reply, "action": None}
+
+
+# --------------------------------------------------------------------------
+# Coordinator (LangGraph if installed, plain router otherwise)
+# --------------------------------------------------------------------------
+class State(TypedDict, total=False):
+    text: str
+    intent: dict
+    agents: list
+    reply: str
+    action: dict
+    clarify: dict
+
+
+def node_parse(state):
+    if state.get("intent"):  # resuming after a tap-to-clarify choice
+        return {}
+    return {"intent": parse_intent(state["text"])}
+
+
+def make_node(agents, fn):
+    def node(state):
+        out = fn(state["intent"])
+        return {"agents": agents, "reply": out["reply"], "action": out.get("action"), "clarify": out.get("clarify")}
+    return node
+
+
+def node_other(state):
+    return {"agents": [], "action": None, "clarify": None, "reply": (
+        "Main is message ko confidently samajh nahi saka. Aise likhein:\n- Aaj 2000 ki sale hui\n"
+        "- Ali ko 3 oil udhaar diya\n- Sara ne 500 diye\n- 1500 ka expense transport\n- oil stock kitna hai?\n"
+        "- Low stock check\n- 5000 budget advice")}
+
+
+NODES = {
+    "manager": make_node(["Business Manager"], business_manager),
+    "inventory": make_node(["Inventory Intelligence"], inventory_agent),
+    "advisor": make_node(["Inventory Intelligence", "AI Business Advisor"], advisor_agent),
+    "summary": make_node(["Business Manager", "Inventory Intelligence", "AI Business Advisor"], daily_summary),
+    "other": node_other,
+}
+ROUTES = {"sale": "manager", "expense": "manager", "payment": "manager", "balance": "manager",
+          "udhaar_list": "manager", "sales_today": "manager", "low_stock": "inventory",
+          "stock_query": "inventory", "restock_advice": "advisor", "summary": "summary"}
+
+
+def route(state):
+    return ROUTES.get(state["intent"]["intent"], "other")
+
+
+@st.cache_resource
+def build_graph():
+    if StateGraph is None:
+        return None
+    g = StateGraph(State)
+    g.add_node("parse", node_parse)
+    for key, fn in NODES.items():
+        g.add_node(key, fn)
+        g.add_edge(key, END)
+    g.set_entry_point("parse")
+    g.add_conditional_edges("parse", route, {k: k for k in NODES})
+    return g.compile()
+
+
+def run_agents(text="", intent=None):
+    state = {"text": text}
+    if intent:
+        state["intent"] = intent
+    graph = build_graph()
+    if graph:
+        return graph.invoke(state)
+    state.update(node_parse(state))
+    state.update(NODES[route(state)](state))
+    return state
+
+
+# --------------------------------------------------------------------------
+# Export and WhatsApp helpers
+# --------------------------------------------------------------------------
+def ledger_df():
+    return query_df(
+        "SELECT s.sale_date AS Date, 'Sale (' || s.payment_type || ')' AS Type, COALESCE(c.name,'') AS Customer, "
+        "s.total_amount AS Amount, s.status AS Status, s.sale_id AS Ref FROM sales s "
+        "LEFT JOIN customers c ON c.customer_id=s.customer_id "
+        "UNION ALL SELECT expense_date, 'Expense: ' || category, '', amount, status, expense_id FROM expenses "
+        "UNION ALL SELECT t.txn_date, 'Repayment', c.name, t.amount, t.status, t.transaction_id "
+        "FROM credit_transactions t JOIN customers c ON c.customer_id=t.customer_id WHERE t.type='payment' "
+        "ORDER BY Date DESC, Ref DESC")
+
+
+def inventory_df():
+    return query_df("SELECT name AS Product, aliases AS Aliases, unit AS Unit, stock_qty AS Stock, min_stock AS Minimum, "
+                    "cost_price AS Cost, sale_price AS Price FROM products ORDER BY name")
+
+
+def csv_button(label, df, filename):
+    st.download_button(label, df.to_csv(index=False).encode("utf-8"), filename, "text/csv")
+
+
+def whatsapp_link(phone, text):
+    digits = re.sub(r"\D", "", phone or "")
+    if digits.startswith("0"):
+        digits = "92" + digits[1:]
+    return f"https://wa.me/{digits}?text={quote(text)}" if digits else f"https://wa.me/?text={quote(text)}"
+
+
+# --------------------------------------------------------------------------
+# Streamlit user interface
+# --------------------------------------------------------------------------
+def add_message(role, content, **extra):
+    st.session_state.messages.append({"role": role, "content": content, **extra})
+
+
+def process_result(result, raw):
+    intent = result.get("intent") or {}
+    trail = {"agents": result.get("agents", []), "intent": intent.get("intent", "other"),
+             "source": intent.get("source", "rules"), "confidence": intent.get("confidence", 0)}
+    reply = result["reply"]
+    st.session_state.pending = st.session_state.clarify = None
+    if result.get("clarify"):
+        st.session_state.clarify = {"intent": intent, "raw": raw, **result["clarify"]}
+    elif result.get("action"):
+        st.session_state.pending = {"action": result["action"], "preview": reply, "raw": raw, "agents": trail["agents"]}
+        reply += "\n\nPreview ready hai. Confirm ya Cancel karein."
+    add_message("assistant", reply, trail=trail)
+
+
+def handle_message(text):
+    add_message("user", text)
+    process_result(run_agents(text=text), text)
+
+
+def render_pending():
+    pend = st.session_state.pending
+    if not pend:
+        return
+    with st.container(border=True):
+        st.markdown("**Confirm change**")
+        st.write(pend["preview"])
+        c1, c2, _ = st.columns([1, 1, 4])
+        if c1.button("Confirm & Save", type="primary"):
+            msg = execute_action(pend["action"], pend["raw"], pend["agents"])
+            st.session_state.pending = None
+            add_message("assistant", msg, trail={"agents": pend["agents"], "intent": "confirmed", "source": "user", "confidence": 1})
+            st.rerun()
+        if c2.button("Cancel"):
+            st.session_state.pending = None
+            add_message("assistant", "Theek hai, record save nahi kiya.")
+            st.rerun()
+
+
+def chat_tab():
+    quick = [("Subah ka Hisaab", "Subah ka hisaab"), ("Low Stock", "Low stock check"), ("Udhaar List", "Udhaar list"),
+             ("5,000 Budget Advice", "5000 budget advice"), ("Aaj ki Sales", "Aaj ki sales")]
+    for col, (label, text) in zip(st.columns(len(quick)), quick):
+        if col.button(label, key="quick_" + label, width="stretch"):
+            st.session_state.queued = text
+            st.rerun()
+    for m in st.session_state.messages:
+        with st.chat_message(m["role"]):
+            st.write(m["content"])
+            t = m.get("trail")
+            if t:
+                with st.expander("Agent trail"):
+                    st.write(f"Agents: {', '.join(t['agents']) or 'none'}  \nIntent: {t['intent']}  \n"
+                             f"Understood by: {t['source']} (confidence {t['confidence']:.0%})")
+    clar = st.session_state.clarify
+    if clar:
+        st.info("Clarification chahiye: ek option chunein.")
+        for opt in clar["options"]:
+            if st.button(opt["label"], key=f"opt_{clar['slot']}_{opt['value']}"):
+                intent = apply_choice(clar["intent"], clar["slot"], opt["value"])
+                add_message("user", opt["label"])
+                process_result(run_agents(intent=intent), clar["raw"])
+                st.rerun()
+
+
+def dashboard_tab():
+    sales = day_total("sales", "sale_date", "total_amount", today())
+    exp = day_total("expenses", "expense_date", "amount", today())
+    bal = balances_df()
+    owing = bal[bal["Balance"] > 0]
+    low = sum(1 for s in stock_status() if s["urgent"])
+    a, b, c, d = st.columns(4)
+    a.metric("Today's sales", money(sales))
+    b.metric("Today's expenses", money(exp))
+    c.metric("Pending udhaar", money(owing["Balance"].sum()), f"{len(owing)} customers", delta_color="off")
+    d.metric("Low stock alerts", low)
+    since = (date.today() - timedelta(days=6)).isoformat()
+    df = query_df("SELECT sale_date AS Date, SUM(total_amount) AS Sales FROM sales "
+                  "WHERE sale_date>=? AND status='confirmed' GROUP BY sale_date", (since,))
+    if df.empty:
+        st.info("Abhi sales ka data nahi hai.")
+    else:
+        st.plotly_chart(px.bar(df, x="Date", y="Sales", title="Last 7 days sales"), width="stretch")
+    stock = pd.DataFrame([{"Product": s["row"]["name"], "Stock": s["row"]["stock_qty"], "Minimum": s["row"]["min_stock"]}
+                          for s in stock_status()])
+    if not stock.empty:
+        st.plotly_chart(px.bar(stock, x="Product", y=["Stock", "Minimum"], barmode="group",
+                               title="Stock vs minimum level"), width="stretch")
+
+
+def records_tab():
+    t_ud, t_inv, t_tx, t_quick = st.tabs(["Udhaar khata", "Inventory", "Transactions", "Quick entry"])
+    with t_ud:
+        df = balances_df()
+        if df.empty:
+            st.info("Abhi koi customer nahi hai.")
+        else:
+            st.dataframe(df, width="stretch", hide_index=True)
+            csv_button("Export Udhaar CSV", df, "udhaar.csv")
+            who = st.selectbox("Customer", df["Customer"])
+            row = df[df["Customer"] == who].iloc[0]
+            with st.form("phone_form"):
+                phone = st.text_input("WhatsApp number (e.g. 0300 1234567)", value=row["Phone"] or "")
+                if st.form_submit_button("Save number"):
+                    with closing(connect()) as conn:
+                        conn.execute("UPDATE customers SET phone=? WHERE name=?", (phone.strip(), who))
+                        conn.commit()
+                    st.rerun()
+            if row["Balance"] > 0:
+                msg = (f"Assalam o Alaikum {who}, aap ka {money(row['Balance'])} udhaar baqi hai. "
+                       "Jab suhoolat ho ada kar dein. Shukriya!")
+                st.code(msg, language=None)
+                st.link_button("Open WhatsApp reminder", whatsapp_link(row["Phone"], msg))
+    with t_inv:
+        df = inventory_df()
+        st.dataframe(df, width="stretch", hide_index=True)
+        csv_button("Export Inventory CSV", df, "inventory.csv")
+        names = [p["name"] for p in get_products()]
+        if names:
+            with st.form("stock_form", clear_on_submit=True):
+                st.subheader("Add stock")
+                c1, c2 = st.columns(2)
+                prod = c1.selectbox("Product", names)
+                qty = c2.number_input("Quantity to add", min_value=1.0, step=1.0)
+                if st.form_submit_button("Preview stock update"):
+                    p = [x for x in get_products() if x["name"] == prod][0]
+                    st.session_state.pending = {
+                        "action": {"type": "stock_add", "product_id": p["product_id"], "qty": qty,
+                                   "summary": f"Stock added: {qty:g} {p['unit']} {prod}"},
+                        "preview": f"Stock update: {prod} {p['stock_qty']:g} to {p['stock_qty'] + qty:g} {p['unit']}.",
+                        "raw": "Manual entry: add stock", "agents": ["Inventory Intelligence"]}
+                    st.rerun()
+        with st.form("product_form", clear_on_submit=True):
+            st.subheader("Add or update a product")
+            c1, c2 = st.columns(2)
+            name = c1.text_input("Product name")
+            aliases = c2.text_input("Other names (comma separated)", placeholder="tel, cooking oil")
+            c3, c4, c5, c6 = st.columns(4)
+            stock = c3.number_input("Stock", min_value=0.0, step=1.0)
+            minimum = c4.number_input("Minimum stock", min_value=0.0, step=1.0)
+            cost = c5.number_input("Cost price", min_value=0.0, step=1.0)
+            price = c6.number_input("Sale price", min_value=0.0, step=1.0)
+            if st.form_submit_button("Save product") and name.strip():
+                with closing(connect()) as conn:
+                    conn.execute(
+                        "INSERT INTO products(name,aliases,stock_qty,min_stock,cost_price,sale_price) VALUES(?,?,?,?,?,?) "
+                        "ON CONFLICT(name) DO UPDATE SET aliases=excluded.aliases, stock_qty=excluded.stock_qty, "
+                        "min_stock=excluded.min_stock, cost_price=excluded.cost_price, sale_price=excluded.sale_price",
+                        (name.strip(), aliases.strip(), stock, minimum, cost, price))
+                    conn.commit()
+                st.rerun()
+    with t_tx:
+        df = ledger_df()
+        st.dataframe(df, width="stretch", hide_index=True)
+        csv_button("Export Transactions CSV", df, "transactions.csv")
+        with st.expander("Audit log"):
+            st.dataframe(query_df("SELECT timestamp AS Time, agent_used AS Agents, action_taken AS Action, "
+                                  "raw_input AS Input, undone AS Undone FROM audit_logs ORDER BY log_id DESC"),
+                         width="stretch", hide_index=True)
+    with t_quick:
+        with st.form("expense_form", clear_on_submit=True):
+            st.subheader("Quick entry: expense")
+            c1, c2 = st.columns(2)
+            cat = c1.selectbox("Category", EXPENSE_CATEGORIES)
+            amt = c2.number_input("Amount (PKR)", min_value=0.0, step=100.0)
+            note = st.text_input("Note")
+            if st.form_submit_button("Preview expense") and amt > 0:
+                st.session_state.pending = {
+                    "action": {"type": "expense", "amount": amt, "category": cat, "note": note,
+                               "summary": f"Expense {cat}: {money(amt)}"},
+                    "preview": f"Expense preview: {cat} {money(amt)}.", "raw": "Manual entry: expense",
+                    "agents": ["Business Manager"]}
+                st.rerun()
+
+
+def about_tab():
+    t1, t2, t3, t4, t5 = st.tabs(["About and problem", "AI agents", "Workflow", "Database", "Technology"])
+    with t1:
+        st.subheader("Har Dukaan Ka Digital Dimagh")
+        st.write("DukaanSaathi AI is a chat-first business and inventory assistant for small Pakistani retailers. "
+                 "Shopkeepers describe what happened in English, Urdu or Roman Urdu instead of filling forms or "
+                 "keeping handwritten registers. Every database change is previewed, confirmed and can be undone.")
+        st.markdown("**Problems it solves**\n- Disorganised manual records\n- Inventory blind spots\n"
+                    "- Udhaar confusion and forgotten repayments\n- Guesswork purchasing with a tight budget")
+    with t2:
+        st.markdown("**LangGraph coordinator:** classifies intent, asks tap-to-clarify questions when a name is "
+                    "ambiguous, routes to the right agent and combines the reply.\n\n"
+                    "**Business Manager:** resolves customers and products; records sales, expenses, udhaar and "
+                    "repayments; reads exact ledger facts.\n\n"
+                    "**Inventory Intelligence:** compares stock with minimum levels and recent sales speed.\n\n"
+                    "**AI Business Advisor:** ranks restocking by urgency, margin and cash budget.\n\n"
+                    "**Zero-LLM-math guardrail:** totals, stock, balances and budget plans are computed in "
+                    "Python and SQL. The language model only extracts intent and explains.")
+    with t3:
+        st.graphviz_chart("""digraph G { rankdir=TB; node [shape=box, style=rounded, fontname=Helvetica];
+        A [label="Shopkeeper message or quick action"]; B [label="Intent extraction\\n(Groq + Pydantic, or rules)"];
+        C [label="Entity matching (RapidFuzz)\\nask to clarify if ambiguous"]; D [label="LangGraph coordinator"];
+        E [label="Business Manager"]; F [label="Inventory Intelligence"]; G [label="AI Business Advisor"];
+        H [label="Preview, then Confirm or Cancel"]; I [label="SQLite + audit log\\nlive dashboard, Undo latest"];
+        A -> B -> C -> D; D -> E; D -> F; D -> G; E -> H; H -> I; F -> I [style=dashed]; G -> I [style=dashed]; }""")
+    with t4:
+        st.markdown("Tables: `products`, `customers`, `sales`, `sale_items`, `expenses`, `credit_transactions` and "
+                    "`audit_logs`. Sales, expenses and credit transactions carry a `status` (confirmed or reverted), "
+                    "so Undo never deletes history.\n\n"
+                    "**Persistence note:** local SQLite is for development and demos. Streamlit Community Cloud storage "
+                    "is temporary, so production should use a hosted database such as Supabase PostgreSQL or Turso.")
+    with t5:
+        st.markdown("Python, Streamlit, Groq API, LangGraph, Pydantic, RapidFuzz, SQLite, Pandas, Plotly. "
+                    "Planned: scikit-learn demand forecasting, Supabase or Turso, user authentication.")
+
+
+def main():
+    st.set_page_config(page_title="DukaanSaathi AI", page_icon="🛍", layout="wide")
+    init_db()
+    st.session_state.setdefault("messages", [{"role": "assistant", "content":
+        "Assalam o Alaikum! Aap Roman Urdu ya English mein likh sakte hain.\n\nTry: 'Ali ko 3 oil udhaar diya', "
+        "'Sara ne 500 diye', '2000 ka expense', 'oil stock kitna hai?'"}])
+    for key in ("pending", "clarify"):
+        st.session_state.setdefault(key, None)
+
+    with st.sidebar:
+        st.title("DukaanSaathi AI")
+        st.caption("Har dukaan ka digital dimagh")
+        st.write("Language model: " + ("Groq connected" if llm_client() else "Rule-based mode (no GROQ_API_KEY)"))
+        st.write("Agent routing: " + ("LangGraph" if StateGraph else "Built-in router"))
+        last = last_undoable()
+        if st.button("Undo latest change", disabled=last is None):
+            add_message("assistant", undo_latest())
+            st.session_state.pending = st.session_state.clarify = None
+            st.rerun()
+        if last:
+            st.caption("Latest: " + last["action_taken"])
+        if not query("SELECT 1 FROM products LIMIT 1"):
+            if st.button("Load sample shop data"):
+                seed_demo_data()
+                st.rerun()
+        else:
+            st.caption("Shop data is loaded. Use Reset below to start again.")
+        with st.expander("Reset data"):
+            st.caption("This deletes every product, sale, expense and customer record.")
+            sure = st.checkbox("Yes, delete everything")
+            if st.button("Reset and load sample data", disabled=not sure):
+                reset_database(load_sample=True)
+                st.session_state.pending = st.session_state.clarify = None
+                st.rerun()
+            if st.button("Reset to empty shop", disabled=not sure):
+                reset_database(load_sample=False)
+                st.session_state.pending = st.session_state.clarify = None
+                st.rerun()
+
+    prompt = st.chat_input("Masalan: Ali ko 3 oil udhaar diya")
+    text = prompt or st.session_state.pop("queued", None)
+    if text:
+        handle_message(text)
+
+    st.title("🛍 DukaanSaathi AI")
+    render_pending()
+    tabs = st.tabs(["Chat", "Dashboard", "Records", "About"])
+    with tabs[0]:
+        chat_tab()
+    with tabs[1]:
+        dashboard_tab()
+    with tabs[2]:
+        records_tab()
+    with tabs[3]:
+        about_tab()
+
+
+if __name__ == "__main__":
+    main()

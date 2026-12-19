@@ -1,0 +1,152 @@
+# DukaanSaathi AI
+
+**Har dukaan ka digital dimagh.** An agentic AI assistant that helps small Pakistani shopkeepers manage sales, expenses, inventory and udhaar (customer credit) by simply chatting in English, Urdu or Roman Urdu.
+
+> Example: type `Ali ko 3 oil udhaar diya` and the app records the credit sale, reduces the oil stock and warns you if oil is running low.
+
+## The problem
+
+Many small retailers still run their shops with handwritten registers and mental calculation. This leads to manual record keeping, stock mistakes, forgotten udhaar and weak buying decisions. Most accounting apps are form-heavy, English-first and designed for bigger businesses.
+
+## Features
+
+- **Chat is the ledger:** record sales, expenses, udhaar and repayments from chat messages, or use the quick-action buttons (Subah ka Hisaab, Low Stock, Udhaar List, Budget Advice, Aaj ki Sales).
+- **Preview, confirm, undo:** every change is previewed and saved only after you press Confirm. **Undo latest change** reverses the last record and keeps it in the history as reverted.
+- **Tap-to-clarify:** if a message matches more than one customer (Ali Raza or Ali Khan) or product (Cooking Oil or Mustard Oil), the app asks you to tap the right one instead of guessing. Spelling variants are matched with RapidFuzz.
+- **Three cooperating agents** coordinated by a LangGraph router:
+  - *Business Manager* records sales, expenses, udhaar and payments.
+  - *Inventory Intelligence* tracks stock against minimum levels and estimates days of stock left from recent sales.
+  - *AI Business Advisor* turns a budget into a restocking list ranked by urgency and margin.
+- **Agent trail and audit log:** each reply shows which agents worked on it, and every database change is logged with the original message.
+- **Live dashboard:** sales, expenses, pending udhaar, low-stock alerts, 7-day sales chart and stock chart.
+- **Records:** udhaar khata, inventory, transaction history, manual expense and add-stock forms, and CSV export for udhaar, inventory and transactions.
+- **WhatsApp reminders:** save a customer's number and open a ready-to-send udhaar reminder.
+- **About pages:** problem, agents, workflow, database and technology inside the app.
+- **Works without an API key:** a rule-based Roman Urdu parser is built in. Add a Groq key for more flexible language understanding (validated with a strict Pydantic schema).
+- **Zero-LLM-math guardrail:** all totals, balances, stock and budget plans are calculated by Python and SQL, never by the language model.
+
+## System workflow
+
+```mermaid
+flowchart TD
+    A[Shopkeeper] --> B[Streamlit interface]
+    B --> C[Python backend: validate and route]
+    C --> D{LangGraph coordinator}
+    D --> E[Business Manager]
+    D --> F[Inventory Intelligence]
+    D --> G[AI Business Advisor]
+    E --> H[(SQLite database)]
+    F --> H
+    G --> H
+    C -. language understanding .-> I[Groq language model]
+    E --> J[Reply, confirm and live dashboard]
+    F --> J
+    G --> J
+```
+
+## Example messages
+
+| You write | What happens |
+| --- | --- |
+| `Aaj 2000 ki sale hui` | Previews a Rs. 2,000 cash sale |
+| `Ali ko 3 oil udhaar diya` | Asks which Ali and which oil, then previews the credit sale |
+| `Ali Raza ko 2 kg sugar udhaar diya` | Previews the credit sale and the stock deduction |
+| `Sara ne 500 diye` | Previews a Rs. 500 repayment from Sara |
+| `1500 ka expense transport` | Previews a transport expense |
+| `oil stock kitna hai?` | Shows stock for the oil you choose |
+| `Low stock check` | Lists items at or below minimum, with days of stock left |
+| `5000 budget advice` | Builds a restocking list that fits Rs. 5,000 |
+| `Ali Khan ka kitna udhaar hai` | Shows Ali Khan's balance |
+| `Subah ka hisaab` | Daily summary: sales, expenses, low stock, top udhaar |
+
+## Quick start
+
+```bash
+git clone https://github.com/<your-username>/DukaanSaathi-AI.git
+cd DukaanSaathi-AI
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+On first launch the database is empty. Click **Load sample shop data** in the sidebar to try the app. The sample shop includes two customers named Ali (Ali Raza, Ali Khan) and two oils (Cooking Oil, Mustard Oil) so you can see tap-to-clarify straight away.
+
+### Optional: enable the Groq language model
+
+Get a free key from [console.groq.com](https://console.groq.com), then set it as an environment variable:
+
+```bash
+export GROQ_API_KEY="your-key-here"       # Windows PowerShell: $env:GROQ_API_KEY="your-key-here"
+```
+
+The model defaults to `llama-3.3-70b-versatile`. If Groq retires it, set another available model with `GROQ_MODEL`.
+
+## Deploy on Streamlit Community Cloud
+
+1. Push this repository to GitHub (the `.gitignore` already keeps secrets and the local database out).
+2. On [share.streamlit.io](https://share.streamlit.io) choose **Create app**, select your repository, branch `main` and main file `app.py`.
+3. Open **Advanced settings, Secrets** and add:
+
+   ```toml
+   GROQ_API_KEY = "your-key-here"
+   ```
+
+4. Click **Deploy** and copy the public URL for your submission.
+
+> **Important:** Streamlit Community Cloud storage is temporary. The SQLite file can be reset when the app restarts or redeploys. This is fine for demos (use **Load sample shop data**), but a production version should move to a hosted database such as PostgreSQL.
+
+## Database design
+
+| Table | Main fields |
+| --- | --- |
+| `products` | product_id, name, aliases, category, unit, stock_qty, min_stock, cost_price, sale_price |
+| `customers` | customer_id, name, phone, credit_limit |
+| `sales` | sale_id, sale_date, total_amount, payment_type, customer_id, status |
+| `sale_items` | sale_item_id, sale_id, product_id, quantity, unit_price |
+| `expenses` | expense_id, expense_date, category, amount, note, status |
+| `credit_transactions` | transaction_id, customer_id, type (udhaar or payment), amount, txn_date, note, status |
+| `audit_logs` | log_id, timestamp, raw_input, agent_used, action_taken, reference_id, action_type, payload, undone |
+
+A customer's udhaar balance is the sum of their confirmed `udhaar` entries minus their confirmed `payment` entries. Undo marks records as `reverted` instead of deleting them.
+
+## Project structure
+
+```
+DukaanSaathi-AI/
+├── app.py              # Streamlit app, agents, coordinator and database logic
+├── requirements.txt
+├── README.md
+└── .gitignore
+```
+
+`app.py` is kept in one file for simplicity. As the project grows, split it into `utils/database.py`, `utils/agents.py` and `utils/forecasting.py`.
+
+## Tech stack
+
+Python, Streamlit, SQLite, LangGraph, Groq API, Pydantic, RapidFuzz, Pandas, Plotly.
+
+## Limitations
+
+- Single shop and single user in this version.
+- Roman Urdu has no standard spelling, so unusual phrasings may not be understood; the app then shows example messages.
+- Stock-left estimates use the last 14 days of sales and need real sales history to be reliable.
+- Prices in the sample data are only examples.
+
+## Roadmap
+
+- Urdu voice-based sales entry
+- OCR for receipts and handwritten registers
+- WhatsApp notifications and automatic udhaar reminders
+- Demand forecasting with scikit-learn
+- Supplier price comparison
+- Multi-shop support with PostgreSQL
+- Android app
+
+## Team
+
+Add your team members and roles here.
+
+## License
+
+Choose a license (for example MIT) before making the repository public.
