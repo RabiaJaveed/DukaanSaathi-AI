@@ -226,6 +226,8 @@ class DatabaseRow(dict):
 
 
 def hybrid_row(cursor):
+    if cursor.description is None:
+        return tuple
     columns = [column.name for column in cursor.description]
     return lambda values: DatabaseRow(columns, values)
 
