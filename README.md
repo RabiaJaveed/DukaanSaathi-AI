@@ -110,11 +110,18 @@ The model defaults to `llama-3.3-70b-versatile`. If Groq retires it, set another
 
    ```toml
    GROQ_API_KEY = "your-key-here"
+   DATABASE_URL = "your PostgreSQL connection URI"
    ```
+
+   `DATABASE_URL` can be a persistent PostgreSQL database connection URI (for example,
+   from Supabase). The app creates its account and shopkeeper tables automatically.
+   Without it, signups use local SQLite and may disappear when the Cloud app restarts.
 
 4. Click **Deploy** and copy the public URL for your submission.
 
-> **Important:** Streamlit Community Cloud storage is temporary. The SQLite file can be reset when the app restarts or redeploys. This is fine for demos (use **Load sample shop data**), but a production version should move to a hosted database such as PostgreSQL.
+> **Important:** PostgreSQL persists account/login data when `DATABASE_URL` is configured.
+> Shop sales, inventory, and customer records still use per-shop SQLite files and can reset
+> when Streamlit Community Cloud restarts. Use a hosted database for full shop-record persistence.
 
 ## Database design
 
