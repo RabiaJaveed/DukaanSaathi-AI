@@ -248,57 +248,58 @@ def today():
 
 
 def seed_demo_data():
-    """Fill an empty database with a small sample shop (for demos and testing)."""
+    """Load sample_shop.json into an empty database."""
     if query("SELECT 1 FROM products LIMIT 1"):
         return False
-    products = [
-        ("Cooking Oil", "cooking oil,tel", "Grocery", "pcs", 4, 10, 450, 500),
-        ("Mustard Oil", "mustard oil,sarson tel", "Grocery", "pcs", 12, 8, 520, 580),
-        ("Sugar", "sugar,cheeni,chini", "Grocery", "kg", 35, 15, 130, 150),
-        ("Tea Packs", "tea,chai,tea pack", "Grocery", "pcs", 6, 12, 350, 400),
-        ("Rice", "rice,chawal", "Grocery", "kg", 50, 15, 210, 250),
-        ("Flour", "atta,flour,aata", "Grocery", "kg", 28, 20, 95, 110),
-    ]
-    # name, amount, days ago taken, return-by in days (negative = already late), amount already paid
-    customers = [("Ali Raza", 1200, 20, -5, 0), ("Ali Khan", 400, 3, 12, 0), ("Sara", 800, 8, 7, 0), ("Bilal", 250, 25, -10, 100)]
-    rng = random.Random(7)
+    data_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample_shop.json")
+    try:
+        with open(data_path, "r", encoding="utf-8") as source:
+            data = json.load(source)
+    except (OSError, json.JSONDecodeError):
+        st.error("sample_shop.json file nahi mili ya valid nahi hai.")
+        return False
+
     with closing(connect()) as conn:
         conn.executemany(
             "INSERT INTO products(name,aliases,category,unit,stock_qty,min_stock,cost_price,sale_price)"
-            " VALUES(?,?,?,?,?,?,?,?)", products)
-        for name, balance, taken_ago, due_in, paid in customers:
-            cur = conn.execute("INSERT INTO customers(name) VALUES(?)", (name,))
-            taken = (date.today() - timedelta(days=taken_ago)).isoformat()
-            due = (date.today() + timedelta(days=due_in)).isoformat()
+            " VALUES(?,?,?,?,?,?,?,?)",
+            [(p["name"], p["aliases"], p["category"], p["unit"], p["stock_qty"], p["min_stock"],
+              p["cost_price"], p["sale_price"]) for p in data["products"]],
+        )
+        for customer in data["customers"]:
+            cur = conn.execute(
+                "INSERT INTO customers(name,phone) VALUES(?,?)",
+                (customer["name"], customer.get("phone", "")),
+            )
+            taken = (date.today() - timedelta(days=customer["taken_days_ago"])).isoformat()
+            due = (date.today() + timedelta(days=customer["due_days_from_today"])).isoformat()
             conn.execute("INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note,due_date) "
-                         "VALUES(?,?,?,?,?,?)", (cur.lastrowid, "udhaar", balance, taken, "Sample udhaar", due))
-            if paid:
+                         "VALUES(?,?,?,?,?,?)",
+                         (cur.lastrowid, "udhaar", customer["udhaar_amount"], taken,
+                          "Sample udhaar", due))
+            if customer.get("paid_amount", 0):
                 conn.execute("INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note) VALUES(?,?,?,?,?)",
-                             (cur.lastrowid, "payment", paid, today(), "Part payment"))
-        prices = {r["product_id"]: r["sale_price"] for r in conn.execute("SELECT product_id, sale_price FROM products")}
-        for days_ago in range(29, -1, -1):
-            d = (date.today() - timedelta(days=days_ago)).isoformat()
-            lines = [(pid, rng.randint(0, 3), pr) for pid, pr in prices.items()]
-            lines = [(pid, q, pr) for pid, q, pr in lines if q]
+                             (cur.lastrowid, "payment", customer["paid_amount"], today(), "Part payment"))
+        prices = {
+            r["name"]: (r["product_id"], r["sale_price"])
+            for r in conn.execute("SELECT product_id,name,sale_price FROM products")
+        }
+        for sale in data["sales"]:
+            d = (date.today() - timedelta(days=sale["days_ago"])).isoformat()
+            lines = [(prices[name][0], qty, prices[name][1])
+                     for name, qty in sale["items"].items() if name in prices]
             if lines:
-                cur = conn.execute("INSERT INTO sales(sale_date,total_amount,payment_type) VALUES(?,?,?)",
-                                   (d, sum(q * pr for _, q, pr in lines), "cash"))
+                cur = conn.execute(
+                    "INSERT INTO sales(sale_date,total_amount,payment_type) VALUES(?,?,?)",
+                    (d, sum(qty * price for _, qty, price in lines), "cash"),
+                )
                 conn.executemany("INSERT INTO sale_items(sale_id,product_id,quantity,unit_price) VALUES(?,?,?,?)",
                                  [(cur.lastrowid, pid, q, pr) for pid, q, pr in lines])
-        expenses = [
-            ("Rent", 18000, 25),
-            ("Utility bill", 4200, 20),
-            ("Transport", 2600, 16),
-            ("Shop supplies", 2100, 12),
-            ("Salary", 15000, 7),
-            ("Utility bill", 3800, 3),
-            ("Transport", 1900, 0),
-        ]
-        for category, amount, days_ago in expenses:
-            d = (date.today() - timedelta(days=days_ago)).isoformat()
+        for expense in data["expenses"]:
+            d = (date.today() - timedelta(days=expense["days_ago"])).isoformat()
             conn.execute(
                 "INSERT INTO expenses(expense_date,category,amount,note,status) VALUES(?,?,?,?,?)",
-                (d, category, amount, "Sample data", "confirmed"),
+                (d, expense["category"], expense["amount"], expense.get("note", "Sample data"), "confirmed"),
             )
         conn.commit()
     return True
@@ -1635,6 +1636,14 @@ def main():
         st.caption("Agent routing: " + ("LangGraph" if StateGraph else "Built-in router"))
         if not query("SELECT 1 FROM products LIMIT 1"):
             st.button("Load sample shop data", on_click=load_sample, key="side_load")
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample_shop.json"), "rb") as sample_file:
+            st.download_button(
+                "Download sample data file",
+                sample_file.read(),
+                file_name="sample_shop.json",
+                mime="application/json",
+                width="stretch",
+            )
         with st.expander("Reset data"):
             st.caption("This deletes every product, sale, expense and customer record.")
             sure = st.checkbox("Yes, delete everything")

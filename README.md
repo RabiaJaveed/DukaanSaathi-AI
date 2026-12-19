@@ -82,6 +82,10 @@ The database is empty for a new shop. Click **Load sample shop data** in the sid
 to try the app. The sample shop includes 30 days of sales, expenses, customers,
 udhaar entries and low-stock examples.
 
+The sample records are stored in [`sample_shop.json`](./sample_shop.json). It includes
+six products, four customers, 30 daily sales entries and seven expense entries.
+The app loads this file when you press **Load sample shop data**.
+
 ### Optional: enable the Groq language model
 
 Get a free key from [console.groq.com](https://console.groq.com), then set it as an environment variable:

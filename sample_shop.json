@@ -1,0 +1,61 @@
+{
+  "shop": {
+    "name": "Al-Noor General Store",
+    "owner": "Muhammad Usman"
+  },
+  "products": [
+    {"name": "Cooking Oil", "aliases": "cooking oil,tel", "category": "Grocery", "unit": "pcs", "stock_qty": 4, "min_stock": 10, "cost_price": 450, "sale_price": 500},
+    {"name": "Mustard Oil", "aliases": "mustard oil,sarson tel", "category": "Grocery", "unit": "pcs", "stock_qty": 12, "min_stock": 8, "cost_price": 520, "sale_price": 580},
+    {"name": "Sugar", "aliases": "sugar,cheeni,chini", "category": "Grocery", "unit": "kg", "stock_qty": 35, "min_stock": 15, "cost_price": 130, "sale_price": 150},
+    {"name": "Tea Packs", "aliases": "tea,chai,tea pack", "category": "Grocery", "unit": "pcs", "stock_qty": 6, "min_stock": 12, "cost_price": 350, "sale_price": 400},
+    {"name": "Rice", "aliases": "rice,chawal", "category": "Grocery", "unit": "kg", "stock_qty": 50, "min_stock": 15, "cost_price": 210, "sale_price": 250},
+    {"name": "Flour", "aliases": "atta,flour,aata", "category": "Grocery", "unit": "kg", "stock_qty": 28, "min_stock": 20, "cost_price": 95, "sale_price": 110}
+  ],
+  "customers": [
+    {"name": "Ali Raza", "phone": "03001234567", "udhaar_amount": 1200, "taken_days_ago": 20, "due_days_from_today": -5, "paid_amount": 0},
+    {"name": "Ali Khan", "phone": "03112223344", "udhaar_amount": 400, "taken_days_ago": 3, "due_days_from_today": 12, "paid_amount": 0},
+    {"name": "Sara", "phone": "03223334455", "udhaar_amount": 800, "taken_days_ago": 8, "due_days_from_today": 7, "paid_amount": 0},
+    {"name": "Bilal", "phone": "03334445566", "udhaar_amount": 250, "taken_days_ago": 25, "due_days_from_today": -10, "paid_amount": 100}
+  ],
+  "sales": [
+    {"days_ago": 29, "items": {"Cooking Oil": 1, "Sugar": 3, "Rice": 2}},
+    {"days_ago": 28, "items": {"Tea Packs": 2, "Flour": 4}},
+    {"days_ago": 27, "items": {"Sugar": 5, "Mustard Oil": 1}},
+    {"days_ago": 26, "items": {"Rice": 3, "Cooking Oil": 1, "Tea Packs": 1}},
+    {"days_ago": 25, "items": {"Flour": 5, "Sugar": 2}},
+    {"days_ago": 24, "items": {"Mustard Oil": 2, "Rice": 2}},
+    {"days_ago": 23, "items": {"Tea Packs": 3, "Sugar": 4, "Flour": 2}},
+    {"days_ago": 22, "items": {"Cooking Oil": 1, "Rice": 4}},
+    {"days_ago": 21, "items": {"Sugar": 6, "Tea Packs": 2}},
+    {"days_ago": 20, "items": {"Flour": 3, "Mustard Oil": 1}},
+    {"days_ago": 19, "items": {"Rice": 5, "Cooking Oil": 1}},
+    {"days_ago": 18, "items": {"Sugar": 3, "Tea Packs": 2, "Flour": 2}},
+    {"days_ago": 17, "items": {"Mustard Oil": 1, "Rice": 3}},
+    {"days_ago": 16, "items": {"Cooking Oil": 2, "Sugar": 4}},
+    {"days_ago": 15, "items": {"Flour": 6, "Tea Packs": 1}},
+    {"days_ago": 14, "items": {"Rice": 4, "Sugar": 5}},
+    {"days_ago": 13, "items": {"Cooking Oil": 1, "Flour": 3}},
+    {"days_ago": 12, "items": {"Tea Packs": 3, "Mustard Oil": 1, "Sugar": 2}},
+    {"days_ago": 11, "items": {"Rice": 5, "Flour": 4}},
+    {"days_ago": 10, "items": {"Sugar": 7, "Cooking Oil": 1}},
+    {"days_ago": 9, "items": {"Tea Packs": 2, "Rice": 3, "Flour": 2}},
+    {"days_ago": 8, "items": {"Mustard Oil": 2, "Sugar": 4}},
+    {"days_ago": 7, "items": {"Cooking Oil": 1, "Tea Packs": 3}},
+    {"days_ago": 6, "items": {"Rice": 4, "Flour": 5, "Sugar": 2}},
+    {"days_ago": 5, "items": {"Sugar": 5, "Tea Packs": 2}},
+    {"days_ago": 4, "items": {"Flour": 4, "Cooking Oil": 1}},
+    {"days_ago": 3, "items": {"Rice": 3, "Mustard Oil": 1, "Sugar": 3}},
+    {"days_ago": 2, "items": {"Tea Packs": 2, "Flour": 3}},
+    {"days_ago": 1, "items": {"Sugar": 6, "Rice": 2, "Cooking Oil": 1}},
+    {"days_ago": 0, "items": {"Tea Packs": 4, "Flour": 5, "Mustard Oil": 1}}
+  ],
+  "expenses": [
+    {"category": "Rent", "amount": 18000, "days_ago": 25, "note": "Monthly shop rent"},
+    {"category": "Utility bill", "amount": 4200, "days_ago": 20, "note": "Electricity bill"},
+    {"category": "Transport", "amount": 2600, "days_ago": 16, "note": "Stock delivery"},
+    {"category": "Shop supplies", "amount": 2100, "days_ago": 12, "note": "Bags and packaging"},
+    {"category": "Salary", "amount": 15000, "days_ago": 7, "note": "Helper salary"},
+    {"category": "Utility bill", "amount": 3800, "days_ago": 3, "note": "Water and electricity"},
+    {"category": "Transport", "amount": 1900, "days_ago": 0, "note": "Market trip"}
+  ]
+}
