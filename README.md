@@ -106,18 +106,38 @@ The model defaults to `llama-3.3-70b-versatile`. If Groq retires it, set another
 
 1. Push this repository to GitHub (the `.gitignore` already keeps secrets and the local database out).
 2. On [share.streamlit.io](https://share.streamlit.io) choose **Create app**, select your repository, branch `main` and main file `app.py`.
-3. Open **Advanced settings, Secrets** and add:
+3. Open **Advanced settings → Secrets** and add any required secrets:
 
    ```toml
    GROQ_API_KEY = "your-key-here"
-   DATABASE_URL = "your PostgreSQL connection URI"
    ```
 
-   `DATABASE_URL` can be a persistent PostgreSQL database connection URI (for example,
-   from Supabase). The app creates its account and shopkeeper tables automatically.
-   Without it, signups use local SQLite and may disappear when the Cloud app restarts.
+4. To persist shopkeeper accounts, add a `DATABASE_URL` secret as described below. The app
+   creates its authentication tables automatically. Without this secret, accounts use
+   local SQLite and may disappear when the Cloud app restarts.
 
-4. Click **Deploy** and copy the public URL for your submission.
+5. Click **Deploy** and copy the public URL for your submission.
+
+### Configure Supabase for account storage
+
+1. Open your Supabase project and select **Connect**.
+2. Choose **URI** and the **Session pooler** connection method. Copy the complete URI
+   Supabase provides; use that URI rather than manually assembling the hostname or port.
+3. If the URI contains a password placeholder, replace only that placeholder with the
+   project's database password. This is the database password, not your Supabase account
+   password. If you have forgotten it, reset it under **Project Settings → Database**.
+4. Require SSL by adding `?sslmode=require` to the end of the URI. If the URI already has
+   query parameters, add `&sslmode=require` instead. If the password contains reserved URL
+   characters (such as `@`, `:`, `/` or `#`), URL-encode those characters in the password.
+5. In Streamlit Cloud, open the app's **Settings → Secrets** and add the complete URI as
+   the value of `DATABASE_URL`, for example as a TOML key-value entry:
+   `DATABASE_URL = "paste-the-complete-URI-here"`. Replace the example text with the real
+   URI; the placeholder is not a working value. Save the secret to restart the app.
+
+Keep the connection URI private. Do not commit it to Git or share it publicly. If it is
+exposed, reset the Supabase database password and update the Streamlit secret. PostgreSQL
+currently stores authentication data only; shop sales, inventory and customer records still
+use per-shop SQLite files and can reset when Streamlit Community Cloud restarts.
 
 > **Important:** PostgreSQL persists account/login data when `DATABASE_URL` is configured.
 > Shop sales, inventory, and customer records still use per-shop SQLite files and can reset
