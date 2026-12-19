@@ -704,10 +704,10 @@ def customer_balance(customer_id):
 
 def balances_df():
     return query_df(
-        "SELECT c.name AS Customer, c.phone AS Phone, "
-        "COALESCE(SUM(CASE WHEN t.type='udhaar' THEN t.amount ELSE -t.amount END),0) AS Balance "
+        'SELECT c.name AS "Customer", c.phone AS "Phone", '
+        'COALESCE(SUM(CASE WHEN t.type=\'udhaar\' THEN t.amount ELSE -t.amount END),0) AS "Balance" '
         "FROM customers c LEFT JOIN credit_transactions t "
-        "ON t.customer_id=c.customer_id AND t.status='confirmed' GROUP BY c.customer_id ORDER BY Balance DESC")
+        'ON t.customer_id=c.customer_id AND t.status=\'confirmed\' GROUP BY c.customer_id ORDER BY "Balance" DESC')
 
 
 def udhaar_entries():
@@ -1519,8 +1519,9 @@ def run_agents(text="", intent=None):
 # --------------------------------------------------------------------------
 def ledger_df():
     return query_df(
-        "SELECT s.sale_date AS Date, 'Sale (' || s.payment_type || ')' AS Type, COALESCE(c.name,'') AS Customer, "
-        "s.total_amount AS Amount, s.status AS Status, s.sale_id AS Ref FROM sales s "
+        'SELECT s.sale_date AS "Date", \'Sale (\' || s.payment_type || \')\' AS "Type", '
+        'COALESCE(c.name,\'\') AS "Customer", '
+        's.total_amount AS "Amount", s.status AS "Status", s.sale_id AS "Ref" FROM sales s '
         "LEFT JOIN customers c ON c.customer_id=s.customer_id "
         "UNION ALL SELECT expense_date, 'Expense: ' || category, '', amount, status, expense_id FROM expenses "
         "UNION ALL SELECT t.txn_date, 'Repayment', c.name, t.amount, t.status, t.transaction_id "
@@ -1528,12 +1529,12 @@ def ledger_df():
         "UNION ALL SELECT t.txn_date, 'Udhaar given', c.name, t.amount, t.status, t.transaction_id "
         "FROM credit_transactions t JOIN customers c ON c.customer_id=t.customer_id "
         "WHERE t.type='udhaar' AND t.note NOT LIKE 'Sale #%' "
-        "ORDER BY Date DESC, Ref DESC")
+        'ORDER BY "Date" DESC, "Ref" DESC')
 
 
 def inventory_df():
-    return query_df("SELECT name AS Product, aliases AS Aliases, unit AS Unit, stock_qty AS Stock, min_stock AS Minimum, "
-                    "cost_price AS Cost, sale_price AS Price FROM products ORDER BY name")
+    return query_df('SELECT name AS "Product", aliases AS "Aliases", unit AS "Unit", stock_qty AS "Stock", '
+                    'min_stock AS "Minimum", cost_price AS "Cost", sale_price AS "Price" FROM products ORDER BY name')
 
 
 def csv_button(label, df, filename):
@@ -1727,11 +1728,11 @@ def dashboard_tab():
     e.metric("Pending udhaar", money(owing["Balance"].sum()), f"{len(late)} overdue", delta_color="off")
 
     sales_df = query_df(
-        "SELECT sale_date AS Date, SUM(total_amount) AS Sales FROM sales "
+        'SELECT sale_date AS "Date", SUM(total_amount) AS "Sales" FROM sales '
         "WHERE sale_date>=? AND status='confirmed' GROUP BY sale_date", (since,)
     )
     expense_df = query_df(
-        "SELECT expense_date AS Date, SUM(amount) AS Expenses FROM expenses "
+        'SELECT expense_date AS "Date", SUM(amount) AS "Expenses" FROM expenses '
         "WHERE expense_date>=? AND status='confirmed' GROUP BY expense_date", (since,)
     )
     if not sales_df.empty:
@@ -1823,37 +1824,37 @@ def report_period_range(period, reference_date):
 def build_shop_report(start, end):
     start_text, end_text = start.isoformat(), end.isoformat()
     sales = query_df(
-        "SELECT s.sale_date AS Date, s.sale_id AS Sale, s.payment_type AS Payment, "
-        "COALESCE(c.name,'') AS Customer, s.total_amount AS Amount "
+        'SELECT s.sale_date AS "Date", s.sale_id AS "Sale", s.payment_type AS "Payment", '
+        'COALESCE(c.name,\'\') AS "Customer", s.total_amount AS "Amount" '
         "FROM sales s LEFT JOIN customers c ON c.customer_id=s.customer_id "
         "WHERE s.status='confirmed' AND s.sale_date BETWEEN ? AND ? ORDER BY s.sale_date,s.sale_id",
         (start_text, end_text),
     )
     product_sales = query_df(
-        "SELECT p.name AS Product, p.unit AS Unit, SUM(si.quantity) AS Quantity, "
-        "SUM(si.quantity*si.unit_price) AS Sales, "
-        "SUM(si.quantity*(si.unit_price-p.cost_price)) AS EstimatedGrossProfit "
+        'SELECT p.name AS "Product", p.unit AS "Unit", SUM(si.quantity) AS "Quantity", '
+        'SUM(si.quantity*si.unit_price) AS "Sales", '
+        'SUM(si.quantity*(si.unit_price-p.cost_price)) AS "EstimatedGrossProfit" '
         "FROM sale_items si JOIN sales s ON s.sale_id=si.sale_id "
         "JOIN products p ON p.product_id=si.product_id "
         "WHERE s.status='confirmed' AND s.sale_date BETWEEN ? AND ? "
-        "GROUP BY p.product_id ORDER BY Quantity DESC, Sales DESC",
+        'GROUP BY p.product_id ORDER BY "Quantity" DESC, "Sales" DESC',
         (start_text, end_text),
     )
     expenses = query_df(
-        "SELECT expense_date AS Date, category AS Category, note AS Note, amount AS Amount "
+        'SELECT expense_date AS "Date", category AS "Category", note AS "Note", amount AS "Amount" '
         "FROM expenses WHERE status='confirmed' AND expense_date BETWEEN ? AND ? "
         "ORDER BY expense_date,expense_id",
         (start_text, end_text),
     )
     expense_categories = query_df(
-        "SELECT category AS Category, SUM(amount) AS Amount FROM expenses "
+        'SELECT category AS "Category", SUM(amount) AS "Amount" FROM expenses '
         "WHERE status='confirmed' AND expense_date BETWEEN ? AND ? "
-        "GROUP BY category ORDER BY Amount DESC",
+        'GROUP BY category ORDER BY "Amount" DESC',
         (start_text, end_text),
     )
     udhaar = query_df(
-        "SELECT t.txn_date AS Date, CASE WHEN t.type='udhaar' THEN 'Udhaar given' ELSE 'Repayment' END AS Type, "
-        "c.name AS Customer, t.amount AS Amount, t.note AS Note "
+        'SELECT t.txn_date AS "Date", CASE WHEN t.type=\'udhaar\' THEN \'Udhaar given\' ELSE \'Repayment\' END AS "Type", '
+        'c.name AS "Customer", t.amount AS "Amount", t.note AS "Note" '
         "FROM credit_transactions t JOIN customers c ON c.customer_id=t.customer_id "
         "WHERE t.status='confirmed' AND t.txn_date BETWEEN ? AND ? "
         "ORDER BY t.txn_date,t.transaction_id",
@@ -2145,8 +2146,8 @@ def records_tab():
         st.dataframe(df, width="stretch", hide_index=True)
         csv_button("Export Transactions CSV", df, "transactions.csv")
         with st.expander("Audit log"):
-            st.dataframe(query_df("SELECT timestamp AS Time, agent_used AS Agents, action_taken AS Action, "
-                                  "raw_input AS Input, undone AS Undone FROM audit_logs ORDER BY log_id DESC"),
+            st.dataframe(query_df('SELECT timestamp AS "Time", agent_used AS "Agents", action_taken AS "Action", '
+                                  'raw_input AS "Input", undone AS "Undone" FROM audit_logs ORDER BY log_id DESC'),
                          width="stretch", hide_index=True)
     with t_quick:
         with st.form("expense_form", clear_on_submit=True):
