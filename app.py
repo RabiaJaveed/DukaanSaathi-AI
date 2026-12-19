@@ -9,6 +9,7 @@ import calendar
 import copy
 import difflib
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -20,7 +21,7 @@ from contextlib import closing
 from datetime import date, datetime, timedelta
 from html import escape
 from typing import List, Literal, Optional, TypedDict
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import pandas as pd
 import plotly.express as px
@@ -185,11 +186,41 @@ def init_db():
         conn.commit()
 
 
+class AuthDatabaseUnavailable(Exception):
+    """The configured persistent authentication database could not be reached."""
+
+
+class InvalidAuthDatabaseUrl(Exception):
+    """The configured authentication database URI is malformed."""
+
+
+def validate_auth_database_url(database_url):
+    try:
+        parsed = urlsplit(database_url)
+        hostname = parsed.hostname
+        parsed.port
+    except ValueError as error:
+        raise InvalidAuthDatabaseUrl from error
+
+    if parsed.scheme not in ("postgres", "postgresql") or not hostname:
+        raise InvalidAuthDatabaseUrl
+    try:
+        ipaddress.ip_address(hostname)
+        return
+    except ValueError:
+        pass
+
+    labels = hostname[:-1].split(".") if hostname.endswith(".") else hostname.split(".")
+    if any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in labels):
+        raise InvalidAuthDatabaseUrl
+
+
 def init_auth_db():
     database_url = auth_database_url()
     if database_url:
         if psycopg is None:
             raise RuntimeError("DATABASE_URL requires psycopg; install the requirements.txt dependencies.")
+        validate_auth_database_url(database_url)
         try:
             with psycopg.connect(database_url) as conn:
                 conn.execute(
@@ -204,17 +235,13 @@ def init_auth_db():
                     "name TEXT NOT NULL, username TEXT UNIQUE NOT NULL,"
                     "password_salt TEXT NOT NULL, password_hash TEXT NOT NULL, created_at TEXT NOT NULL)"
                 )
-        except psycopg.Error as error:
+        except (psycopg.Error, UnicodeError) as error:
             raise AuthDatabaseUnavailable from error
         return
     with closing(sqlite3.connect(AUTH_DB_PATH)) as conn:
         conn.execute("PRAGMA foreign_keys=ON")
         conn.executescript(AUTH_SCHEMA)
         conn.commit()
-
-
-class AuthDatabaseUnavailable(Exception):
-    """The configured persistent authentication database could not be reached."""
 
 
 def auth_database_url():
@@ -1964,6 +1991,16 @@ def login_page():
 def main():
     try:
         init_auth_db()
+    except InvalidAuthDatabaseUrl:
+        st.set_page_config(page_title="Database setup | DukaanSaathi AI", page_icon="🛍", layout="centered")
+        st.title("Invalid database URL")
+        st.error("DATABASE_URL must be a complete PostgreSQL URI with a valid hostname.")
+        st.markdown(
+            "Copy the URI from your provider's **Session pooler** settings. Replace only the password "
+            "placeholder; do not leave placeholders such as `[REGION]` or `[PROJECT_REF]`, and do not "
+            "remove any hostname segments. URL-encode special characters in the password."
+        )
+        return
     except AuthDatabaseUnavailable:
         st.set_page_config(page_title="Database setup | DukaanSaathi AI", page_icon="🛍", layout="centered")
         st.title("Persistent database unavailable")
