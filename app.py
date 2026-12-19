@@ -1528,8 +1528,10 @@ def ledger_df():
         "FROM credit_transactions t JOIN customers c ON c.customer_id=t.customer_id WHERE t.type='payment' "
         "UNION ALL SELECT t.txn_date, 'Udhaar given', c.name, t.amount, t.status, t.transaction_id "
         "FROM credit_transactions t JOIN customers c ON c.customer_id=t.customer_id "
-        "WHERE t.type='udhaar' AND t.note NOT LIKE 'Sale #%' "
-        'ORDER BY "Date" DESC, "Ref" DESC')
+        "WHERE t.type='udhaar' AND t.note NOT LIKE ? "
+        'ORDER BY "Date" DESC, "Ref" DESC',
+        ("Sale #%",),
+    )
 
 
 def inventory_df():
