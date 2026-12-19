@@ -43,7 +43,7 @@ flowchart TD
     D --> E[Business Manager]
     D --> F[Inventory Intelligence]
     D --> G[AI Business Advisor]
-    E --> H[(SQLite database)]
+    E --> H[(Supabase shop schema or local SQLite)]
     F --> H
     G --> H
     C -. language understanding .-> I[Groq language model]
@@ -80,17 +80,16 @@ streamlit run app.py
 
 On first launch, use the **Login** or **Sign up** page to access a shop account.
 Sign up once per username. Account details (passwords are stored as salted hashes) and
-shop records persist in SQLite; returning shopkeepers log in with the same account rather
-than registering again. Each shop uses a separate SQLite database. Use **Logout** in the
-sidebar to end the current session.
+shop records use a separate storage space for each shop. Without `DATABASE_URL`, the app
+uses per-shop SQLite files. With `DATABASE_URL`, authentication uses PostgreSQL and each
+shop's business tables live in its own PostgreSQL schema. Use **Logout** in the sidebar to
+end the current session.
 
-The database is empty for a new shop. Click **Load sample shop data** in the sidebar
-to try the app. The sample shop includes 30 days of sales, expenses, customers,
-udhaar entries and low-stock examples.
-
-The sample records are stored in [`sample_shop.json`](./sample_shop.json). It includes
-six products, four customers, 30 daily sales entries and seven expense entries.
-The app loads this file when you press **Load sample shop data**.
+New or empty shops are automatically populated once from [`sample_shop.json`](./sample_shop.json),
+so you can explore the dashboard without manually loading data. The file includes six products,
+four customers, 30 days of sales, udhaar entries and seven expense entries. Existing shop
+records are not overwritten. These are demo records; replace or reset them before tracking
+real business activity.
 
 ### Optional: enable the Groq language model
 
@@ -112,13 +111,13 @@ The model defaults to `llama-3.3-70b-versatile`. If Groq retires it, set another
    GROQ_API_KEY = "your-key-here"
    ```
 
-4. To persist shopkeeper accounts, add a `DATABASE_URL` secret as described below. The app
-   creates its authentication tables automatically. Without this secret, accounts use
-   local SQLite and may disappear when the Cloud app restarts.
+4. To persist accounts and shop records, add a `DATABASE_URL` secret as described below.
+   The app creates its authentication and per-shop business tables automatically. Without
+   this secret, accounts and shop records use local SQLite and may disappear when Cloud restarts.
 
 5. Click **Deploy** and copy the public URL for your submission.
 
-### Configure Supabase for account storage
+### Configure Supabase for accounts and shop records
 
 1. Open your Supabase project and select **Connect**.
 2. Choose **URI** and the **Session pooler** connection method. Copy the complete URI
@@ -135,13 +134,16 @@ The model defaults to `llama-3.3-70b-versatile`. If Groq retires it, set another
    URI; the placeholder is not a working value. Save the secret to restart the app.
 
 Keep the connection URI private. Do not commit it to Git or share it publicly. If it is
-exposed, reset the Supabase database password and update the Streamlit secret. PostgreSQL
-currently stores authentication data only; shop sales, inventory and customer records still
-use per-shop SQLite files and can reset when Streamlit Community Cloud restarts.
+exposed, reset the Supabase database password and update the Streamlit secret.
 
-> **Important:** PostgreSQL persists account/login data when `DATABASE_URL` is configured.
-> Shop sales, inventory, and customer records still use per-shop SQLite files and can reset
-> when Streamlit Community Cloud restarts. Use a hosted database for full shop-record persistence.
+With `DATABASE_URL` configured, the app stores authentication tables in the default PostgreSQL
+schema and creates an isolated `shop_<id>` schema for each shop's products, customers, sales,
+expenses, udhaar and audit records. A new or empty shop is populated once from
+[`sample_shop.json`](./sample_shop.json); existing records are not overwritten. If a previous
+per-shop SQLite file and its old local account database are available, the app matches the
+signed-in username and copies that shop's records into PostgreSQL once before considering
+sample data. Without `DATABASE_URL`, each shop continues to use its own local SQLite file,
+which may be lost when Streamlit Community Cloud restarts.
 
 ## Database design
 
@@ -171,7 +173,8 @@ DukaanSaathi-AI/
 
 ## Tech stack
 
-Python, Streamlit, SQLite, LangGraph, Groq API, Pydantic, RapidFuzz, Pandas, Plotly.
+Python, Streamlit, Supabase PostgreSQL, SQLite, LangGraph, Groq API, Pydantic, RapidFuzz,
+Pandas and Plotly.
 
 ## Limitations
 
@@ -187,7 +190,7 @@ Python, Streamlit, SQLite, LangGraph, Groq API, Pydantic, RapidFuzz, Pandas, Plo
 - WhatsApp notifications and automatic udhaar reminders
 - Demand forecasting with scikit-learn
 - Supplier price comparison
-- Multi-shop support with PostgreSQL
+- Shared access for multiple staff members per shop
 - Android app
 
 ## Team
