@@ -9,6 +9,7 @@ import copy
 import difflib
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -514,7 +515,7 @@ class LLMItem(BaseModel):
 
 class LLMIntent(BaseModel):
     intent: Literal["sale", "expense", "payment", "balance", "low_stock", "stock_query", "restock_advice",
-                    "summary", "udhaar_list", "sales_today", "other"]
+                    "summary", "udhaar_list", "sales_today", "sales_analysis", "other"]
     customer: Optional[str] = None
     items: List[LLMItem] = Field(default_factory=list)
     amount: Optional[float] = None
@@ -563,7 +564,7 @@ def llm_parse(text):
     system = (
         "You read messages from a Pakistani shopkeeper (English, Urdu or Roman Urdu) and return ONLY JSON with keys: "
         'intent ("sale","expense","payment","balance","low_stock","stock_query","restock_advice","summary",'
-        '"udhaar_list","sales_today" or "other"), customer (string or null), items (list of {"product": string, '
+        '"udhaar_list","sales_today","sales_analysis" or "other"), customer (string or null), items (list of {"product": string, '
         '"qty": number}), amount (number or null), payment ("cash","udhaar" or null), budget (number or null), '
         "category (string or null), confidence (0 to 1). A customer taking goods on credit is a sale with "
         "payment=udhaar. A customer paying back money is intent payment. Never calculate totals. "
@@ -596,7 +597,13 @@ def rule_parse(text):
     d = new_intent(items=items)
     has_cust = cust["status"] in ("ok", "ambiguous")
 
-    if re.search(r"khareed|kharid|budget|restock|kya lun|kya len|kya khareed", low) and nums:
+    if re.search(
+        r"suggestion|recommend|best.?sell|top.?sell|popular|kya add|kya rakh|kya stock|kya mangwa|"
+        r"what should i|what to stock|which product|sale.*zyada|zyada.*(sale|bik)|sab se zyada.*(sale|bik)",
+        low,
+    ):
+        d["intent"] = "sales_analysis"
+    elif re.search(r"khareed|kharid|budget|restock|kya lun|kya len|kya khareed", low) and nums:
         d.update(intent="restock_advice", budget=nums[0])
     elif re.search(r"subah|morning|hisaab|hisab|summary|daily report", low):
         d["intent"] = "summary"
@@ -912,6 +919,120 @@ def advisor_agent(intent):
     return {"reply": reply, "action": None}
 
 
+def retrieve_product_sales(days=30):
+    """Retrieve product sales aggregates with current inventory for grounded advice."""
+    recent_start = (date.today() - timedelta(days=days - 1)).isoformat()
+    previous_start = (date.today() - timedelta(days=(2 * days) - 1)).isoformat()
+    previous_sales_count = query(
+        "SELECT COUNT(*) AS n FROM sales WHERE status='confirmed' AND sale_date>=? AND sale_date<?",
+        (previous_start, recent_start),
+    )[0]["n"]
+    rows = query(
+        "SELECT p.product_id, p.name, p.category, p.unit, p.stock_qty, p.min_stock, "
+        "p.cost_price, p.sale_price, "
+        "COALESCE(SUM(CASE WHEN s.sale_date>=? THEN si.quantity ELSE 0 END),0) AS units_sold, "
+        "COALESCE(SUM(CASE WHEN s.sale_date>=? THEN si.quantity*si.unit_price ELSE 0 END),0) AS revenue, "
+        "COALESCE(SUM(CASE WHEN s.sale_date>=? THEN si.quantity*(si.unit_price-p.cost_price) ELSE 0 END),0) AS gross_profit, "
+        "COALESCE(SUM(CASE WHEN s.sale_date<? THEN si.quantity ELSE 0 END),0) AS previous_units "
+        "FROM products p "
+        "LEFT JOIN sales s ON s.status='confirmed' AND s.sale_date>=? AND s.sale_date<=? "
+        "LEFT JOIN sale_items si ON si.sale_id=s.sale_id AND si.product_id=p.product_id "
+        "GROUP BY p.product_id ORDER BY units_sold DESC, revenue DESC, p.name",
+        (recent_start, recent_start, recent_start, recent_start, previous_start, today()),
+    )
+    return [dict(row) for row in rows], days, previous_sales_count
+
+
+def sales_analysis_agent(intent):
+    products, days, previous_sales_count = retrieve_product_sales()
+    sold = [p for p in products if p["units_sold"] > 0]
+    if not products:
+        return {
+            "reply": "Abhi inventory mein products nahi hain. Pehle Records > Inventory mein products add karein.",
+            "action": None,
+        }
+    if not sold:
+        return {
+            "reply": f"Pichle {days} din ki confirmed sales nahi milin. Sales record hone ke baad main best-sellers aur stock suggestions nikal sakta hoon.",
+            "action": None,
+        }
+
+    top = sold[:5]
+    lines = []
+    for rank, product in enumerate(top, 1):
+        trend = product["units_sold"] - product["previous_units"]
+        trend_label = f"+{trend:g}" if trend > 0 else f"{trend:g}"
+        previous = (
+            f"vs previous {days} days: {trend_label} {product['unit']}"
+            if previous_sales_count
+            else "no previous-period sales to compare"
+        )
+        lines.append(
+            f"{rank}. {product['name']}: {product['units_sold']:g} {product['unit']} sold, "
+            f"{money(product['revenue'])} sales, approx. {money(product['gross_profit'])} gross profit; "
+            f"stock {product['stock_qty']:g} (minimum {product['min_stock']:g}); "
+            f"{previous}."
+        )
+
+    reorder = []
+    for product in top:
+        daily_demand = product["units_sold"] / days
+        days_left = product["stock_qty"] / daily_demand if daily_demand else None
+        if product["stock_qty"] <= product["min_stock"] or (days_left is not None and days_left <= 7):
+            target_stock = max(product["min_stock"], math.ceil(daily_demand * 14))
+            quantity = max(target_stock - product["stock_qty"], 0)
+            reorder.append(
+                f"- {product['name']}: {quantity:g} {product['unit']} tak replenish karein "
+                f"(abhi {product['stock_qty']:g} {product['unit']} hain"
+                + (f", recent pace par takreeban {days_left:.0f} din chalenge)." if days_left is not None else ").")
+            )
+
+    reply = (
+        f"Shop records ka analysis — pichle {days} din (confirmed sales):\n"
+        "Best sellers, sold quantity ke hisaab se:\n" + "\n".join(lines)
+    )
+    if reorder:
+        reply += "\n\nData-based stock suggestion:\n" + "\n".join(reorder)
+    else:
+        reply += (
+            f"\n\nTop seller {top[0]['name']} hai. Is waqt top sellers mein koi product "
+            "minimum stock se neeche ya 7 din se kam stock par nahi."
+        )
+
+    context = "\n".join(
+        f"{p['name']}: units={p['units_sold']:g}, revenue={p['revenue']:g}, "
+        f"gross_profit={p['gross_profit']:g}, stock={p['stock_qty']:g}, "
+        f"minimum={p['min_stock']:g}, previous_period_units={p['previous_units']:g}"
+        for p in top
+    )
+    client = llm_client()
+    if client:
+        try:
+            response = client.chat.completions.create(
+                model=GROQ_MODEL,
+                temperature=0.2,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a shop inventory assistant. Answer briefly in the user's language. "
+                            "Use only the retrieved product aggregates below. Do not invent products, "
+                            "numbers, demand, or causes. Do not repeat numbers; the app displays exact figures. "
+                            "Suggest what existing products to replenish. These are aggregate product data only; "
+                            "do not ask for customer details.\n\nRetrieved shop records:\n" + context
+                        ),
+                    },
+                    {"role": "user", "content": intent.get("question", "Kya stock zyada rakhna chahiye?")},
+                ],
+            )
+            tip = response.choices[0].message.content
+            if tip:
+                reply += "\n\nAI suggestion (retrieved shop data par mabni): " + tip.strip()
+        except Exception:
+            reply += "\n\nAI explanation abhi available nahi; upar diye gaye figures aur suggestion local shop records se calculate kiye gaye hain."
+    return {"reply": reply, "action": None}
+
+
 def daily_summary(intent):
     sales = day_total("sales", "sale_date", "total_amount", today())
     exp = day_total("expenses", "expense_date", "amount", today())
@@ -942,7 +1063,9 @@ class State(TypedDict, total=False):
 def node_parse(state):
     if state.get("intent"):  # resuming after a tap-to-clarify choice
         return {}
-    return {"intent": parse_intent(state["text"])}
+    intent = parse_intent(state["text"])
+    intent["question"] = state["text"]
+    return {"intent": intent}
 
 
 def make_node(agents, fn):
@@ -963,12 +1086,14 @@ NODES = {
     "manager": make_node(["Business Manager"], business_manager),
     "inventory": make_node(["Inventory Intelligence"], inventory_agent),
     "advisor": make_node(["Inventory Intelligence", "AI Business Advisor"], advisor_agent),
+    "sales_analysis": make_node(["Shop Records Retriever", "AI Business Advisor"], sales_analysis_agent),
     "summary": make_node(["Business Manager", "Inventory Intelligence", "AI Business Advisor"], daily_summary),
     "other": node_other,
 }
 ROUTES = {"sale": "manager", "expense": "manager", "payment": "manager", "balance": "manager",
           "udhaar_list": "manager", "sales_today": "manager", "low_stock": "inventory",
-          "stock_query": "inventory", "restock_advice": "advisor", "summary": "summary"}
+          "stock_query": "inventory", "restock_advice": "advisor", "sales_analysis": "sales_analysis",
+          "summary": "summary"}
 
 
 def route(state):
@@ -1063,7 +1188,8 @@ def handle_message(text):
 PAGES = ["Chat", "Dashboard", "Records", "About"]
 ICONS = {"Chat": "💬", "Dashboard": "📊", "Records": "📒", "About": "ℹ️"}
 WELCOME = ("Assalam o Alaikum! Aap Roman Urdu ya English mein likh sakte hain.\n\nTry: 'Ali ko 3 oil udhaar diya', "
-           "'Sara ne 500 diye', '2000 ka expense', 'oil stock kitna hai?'")
+           "'Sara ne 500 diye', '2000 ka expense', 'oil stock kitna hai?', "
+           "'kis product ki sale zyada hai aur kya stock karun?'")
 MAX_VISIBLE_MESSAGES = 40
 
 CSS = """
@@ -1149,7 +1275,8 @@ def chat_tab():
             st.write("Load a sample shop to try the app, or add your own products under Records, then Inventory.")
             st.button("Load sample shop data", type="primary", on_click=load_sample, key="empty_load")
     quick = [("Subah ka Hisaab", "Subah ka hisaab"), ("Low Stock", "Low stock check"), ("Udhaar List", "Udhaar list"),
-             ("5,000 Budget Advice", "5000 budget advice"), ("Aaj ki Sales", "Aaj ki sales")]
+             ("5,000 Budget Advice", "5000 budget advice"), ("Aaj ki Sales", "Aaj ki sales"),
+             ("Sales Suggestion", "kis product ki sale zyada hai aur kya stock karun?")]
     for col, (label, text) in zip(st.columns(len(quick)), quick):
         if col.button(label, key="quick_" + label, width="stretch"):
             st.session_state.queued = text

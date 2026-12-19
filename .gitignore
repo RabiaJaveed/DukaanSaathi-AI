@@ -2,8 +2,10 @@
 .streamlit/secrets.toml
 .env
 
-# Local database and Python files
+# Local databases and Python files
 *.db
+*.sqlite
+*.sqlite3
 __pycache__/
 *.pyc
 .venv/

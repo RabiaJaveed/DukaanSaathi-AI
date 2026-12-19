@@ -22,6 +22,8 @@ Many small retailers still run their shops with handwritten registers and mental
 - **Analytical dashboard:** compare 7, 30 or 90 days of sales, expenses, gross profit, net profit,
   udhaar status, records and stock alerts.
 - **Shopkeeper login:** each shopkeeper account creates a separate shop database.
+- **Shop-data RAG assistant:** ask which products sell most or what to replenish; it retrieves
+  your saved sales and stock data for its suggestions, with a local analysis fallback.
 - **Udhaar tracker:** add udhaar with the date taken and a return-by date, see each entry as Pending, Partial, Overdue or Paid, record a payment against a specific entry or mark it fully paid, change a return date, and remove paid entries from the list (history is kept). Wrongly entered unpaid entries can be deleted. Every change is previewed and can be undone.
 - **Records:** udhaar tracker, inventory, transaction history, manual expense and add-stock forms, and CSV export for udhaar, inventory and transactions.
 - **WhatsApp reminders:** save a customer's number and open a ready-to-send udhaar reminder.
@@ -75,8 +77,10 @@ streamlit run app.py
 ```
 
 On first launch, use the **Login** or **Sign up** page to access a shop account.
-After login, each shop uses a separate SQLite database. Use **Logout** in the sidebar
-to switch accounts.
+Sign up once per username. Account details (passwords are stored as salted hashes) and
+shop records persist in SQLite; returning shopkeepers log in with the same account rather
+than registering again. Each shop uses a separate SQLite database. Use **Logout** in the
+sidebar to end the current session.
 
 The database is empty for a new shop. Click **Load sample shop data** in the sidebar
 to try the app. The sample shop includes 30 days of sales, expenses, customers,
