@@ -7,13 +7,16 @@ Run locally:  streamlit run app.py
 """
 import copy
 import difflib
+import hashlib
 import json
 import os
 import random
 import re
 import sqlite3
+import secrets
 from contextlib import closing
 from datetime import date, datetime, timedelta
+from html import escape
 from typing import List, Literal, Optional, TypedDict
 from urllib.parse import quote
 
@@ -42,6 +45,7 @@ except ImportError:  # slower but dependency-free fuzzy matching
         return difflib.SequenceMatcher(None, a, b).ratio() * 100
 
 DB_PATH = os.getenv("DUKAAN_DB", "dukaansaathi.db")
+AUTH_DB_PATH = DB_PATH
 GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 
 SCHEMA = """
@@ -109,6 +113,22 @@ CREATE TABLE IF NOT EXISTS audit_logs(
     undone INTEGER DEFAULT 0
 );
 """
+AUTH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS shops(
+    shop_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS shopkeepers(
+    shopkeeper_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shop_id INTEGER NOT NULL REFERENCES shops(shop_id),
+    name TEXT NOT NULL,
+    username TEXT UNIQUE NOT NULL,
+    password_salt TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"""
 MIGRATIONS = [  # columns added after the first release, so older databases keep working
     ("sales", "status", "TEXT DEFAULT 'confirmed'"),
     ("expenses", "status", "TEXT DEFAULT 'confirmed'"),
@@ -152,6 +172,73 @@ def init_db():
         conn.commit()
 
 
+def init_auth_db():
+    with closing(sqlite3.connect(AUTH_DB_PATH)) as conn:
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.executescript(AUTH_SCHEMA)
+        conn.commit()
+
+
+def hash_password(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    password_hash = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt.encode("utf-8"), 200_000
+    ).hex()
+    return salt, password_hash
+
+
+def shop_database_path(shop_id):
+    folder, filename = os.path.split(AUTH_DB_PATH)
+    stem, extension = os.path.splitext(filename)
+    name = f"{stem}_shop_{shop_id}{extension or '.db'}"
+    return os.path.join(folder, name)
+
+
+def register_shopkeeper(shop_name, full_name, username, password):
+    username = username.strip().lower()
+    if len(username) < 3:
+        return False, "Username kam az kam 3 characters ka hona chahiye."
+    if len(password) < 6:
+        return False, "Password kam az kam 6 characters ka hona chahiye."
+    if not shop_name.strip() or not full_name.strip():
+        return False, "Shop aur aap ka naam darj karein."
+    init_auth_db()
+    salt, password_hash = hash_password(password)
+    with closing(sqlite3.connect(AUTH_DB_PATH)) as conn:
+        conn.execute("PRAGMA foreign_keys=ON")
+        try:
+            cur = conn.execute(
+                "INSERT INTO shops(name,created_at) VALUES(?,?)",
+                (shop_name.strip(), datetime.now().isoformat(timespec="seconds")),
+            )
+            conn.execute(
+                "INSERT INTO shopkeepers(shop_id,name,username,password_salt,password_hash,created_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (cur.lastrowid, full_name.strip(), username, salt, password_hash,
+                 datetime.now().isoformat(timespec="seconds")),
+            )
+            conn.commit()
+            return True, cur.lastrowid
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            return False, "Yeh username pehle se use ho raha hai."
+
+
+def authenticate_shopkeeper(username, password):
+    init_auth_db()
+    with closing(sqlite3.connect(AUTH_DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT k.*, s.name AS shop_name FROM shopkeepers k "
+            "JOIN shops s ON s.shop_id=k.shop_id WHERE k.username=?",
+            (username.strip().lower(),),
+        ).fetchone()
+    if not row:
+        return None
+    _, password_hash = hash_password(password, row["password_salt"])
+    return dict(row) if secrets.compare_digest(password_hash, row["password_hash"]) else None
+
+
 def money(n):
     return f"Rs. {float(n):,.0f}"
 
@@ -189,7 +276,7 @@ def seed_demo_data():
                 conn.execute("INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note) VALUES(?,?,?,?,?)",
                              (cur.lastrowid, "payment", paid, today(), "Part payment"))
         prices = {r["product_id"]: r["sale_price"] for r in conn.execute("SELECT product_id, sale_price FROM products")}
-        for days_ago in range(6, 0, -1):
+        for days_ago in range(29, -1, -1):
             d = (date.today() - timedelta(days=days_ago)).isoformat()
             lines = [(pid, rng.randint(0, 3), pr) for pid, pr in prices.items()]
             lines = [(pid, q, pr) for pid, q, pr in lines if q]
@@ -198,6 +285,21 @@ def seed_demo_data():
                                    (d, sum(q * pr for _, q, pr in lines), "cash"))
                 conn.executemany("INSERT INTO sale_items(sale_id,product_id,quantity,unit_price) VALUES(?,?,?,?)",
                                  [(cur.lastrowid, pid, q, pr) for pid, q, pr in lines])
+        expenses = [
+            ("Rent", 18000, 25),
+            ("Utility bill", 4200, 20),
+            ("Transport", 2600, 16),
+            ("Shop supplies", 2100, 12),
+            ("Salary", 15000, 7),
+            ("Utility bill", 3800, 3),
+            ("Transport", 1900, 0),
+        ]
+        for category, amount, days_ago in expenses:
+            d = (date.today() - timedelta(days=days_ago)).isoformat()
+            conn.execute(
+                "INSERT INTO expenses(expense_date,category,amount,note,status) VALUES(?,?,?,?,?)",
+                (d, category, amount, "Sample data", "confirmed"),
+            )
         conn.commit()
     return True
 
@@ -1072,48 +1174,119 @@ def chat_tab():
 
 
 def dashboard_tab():
-    sales = day_total("sales", "sale_date", "total_amount", today())
-    exp = day_total("expenses", "expense_date", "amount", today())
+    period = st.segmented_control("Analysis period", ["7 days", "30 days", "90 days"], default="30 days")
+    days = {"7 days": 7, "30 days": 30, "90 days": 90}[period]
+    since = (date.today() - timedelta(days=days - 1)).isoformat()
+
+    sales = query(
+        "SELECT COALESCE(SUM(total_amount),0) AS t FROM sales "
+        "WHERE sale_date>=? AND status='confirmed'", (since,)
+    )[0]["t"]
+    exp = query(
+        "SELECT COALESCE(SUM(amount),0) AS t FROM expenses "
+        "WHERE expense_date>=? AND status='confirmed'", (since,)
+    )[0]["t"]
+    gross_profit = query(
+        "SELECT COALESCE(SUM((si.unit_price-p.cost_price)*si.quantity),0) AS p "
+        "FROM sale_items si JOIN sales s ON s.sale_id=si.sale_id "
+        "JOIN products p ON p.product_id=si.product_id "
+        "WHERE s.sale_date>=? AND s.status='confirmed'", (since,)
+    )[0]["p"]
+    record_count = (
+        query("SELECT COUNT(*) AS n FROM sales WHERE sale_date>=? AND status='confirmed'", (since,))[0]["n"]
+        + query("SELECT COUNT(*) AS n FROM expenses WHERE expense_date>=? AND status='confirmed'", (since,))[0]["n"]
+        + query("SELECT COUNT(*) AS n FROM credit_transactions WHERE txn_date>=? AND status='confirmed'", (since,))[0]["n"]
+    )
     bal = balances_df()
     owing = bal[bal["Balance"] > 0]
     status = stock_status()
     low = [s for s in status if s["urgent"]]
-    a, b, c, d = st.columns(4)
-    a.metric("Today's sales", money(sales))
-    b.metric("Today's expenses", money(exp))
     late = [e for e in udhaar_entries() if not e["archived"] and e["status"] == "Overdue"]
-    c.metric("Pending udhaar", money(owing["Balance"].sum()), f"{len(late)} overdue", delta_color="off")
-    d.metric("Low stock alerts", len(low))
+
+    a, b, c, d, e = st.columns(5)
+    a.metric("Period sales", money(sales), f"{record_count} records")
+    b.metric("Gross profit", money(gross_profit), f"{gross_profit / sales * 100:.1f}% margin" if sales else "No sales")
+    c.metric("Expenses", money(exp))
+    d.metric("Net profit", money(gross_profit - exp), "Gross profit - expenses")
+    e.metric("Pending udhaar", money(owing["Balance"].sum()), f"{len(late)} overdue", delta_color="off")
+
+    sales_df = query_df(
+        "SELECT sale_date AS Date, SUM(total_amount) AS Sales FROM sales "
+        "WHERE sale_date>=? AND status='confirmed' GROUP BY sale_date", (since,)
+    )
+    expense_df = query_df(
+        "SELECT expense_date AS Date, SUM(amount) AS Expenses FROM expenses "
+        "WHERE expense_date>=? AND status='confirmed' GROUP BY expense_date", (since,)
+    )
+    if not sales_df.empty:
+        sales_df["Date"] = pd.to_datetime(sales_df["Date"])
+    if not expense_df.empty:
+        expense_df["Date"] = pd.to_datetime(expense_df["Date"])
+
     left, right = st.columns(2)
-    since = (date.today() - timedelta(days=6)).isoformat()
-    df = query_df("SELECT sale_date AS Date, SUM(total_amount) AS Sales FROM sales "
-                  "WHERE sale_date>=? AND status='confirmed' GROUP BY sale_date", (since,))
     with left:
-        if df.empty:
-            st.info("Abhi sales ka data nahi hai.")
+        if sales_df.empty and expense_df.empty:
+            st.info("Is period mein koi sales ya expense record nahi hai.")
         else:
-            st.plotly_chart(px.bar(df, x="Date", y="Sales", title="Last 7 days sales"), width="stretch")
+            trend = pd.DataFrame({"Date": pd.date_range(since, date.today(), freq="D")})
+            trend = trend.merge(sales_df, on="Date", how="left").merge(expense_df, on="Date", how="left")
+            trend = trend.fillna({"Sales": 0, "Expenses": 0})
+            st.plotly_chart(
+                px.line(trend, x="Date", y=["Sales", "Expenses"], markers=True,
+                        title=f"{days}-day sales and expense trend"),
+                width="stretch",
+            )
+
     stock = pd.DataFrame([{"Product": s["row"]["name"], "Stock": s["row"]["stock_qty"], "Minimum": s["row"]["min_stock"]}
                           for s in status])
     with right:
         if not stock.empty:
-            st.plotly_chart(px.bar(stock, x="Product", y=["Stock", "Minimum"], barmode="group",
-                                   title="Stock vs minimum level"), width="stretch")
-    l2, r2 = st.columns(2)
-    with l2:
-        st.subheader("Low stock")
+            st.plotly_chart(
+                px.bar(stock, x="Product", y=["Stock", "Minimum"], barmode="group",
+                       title="Stock vs minimum level"),
+                width="stretch",
+            )
+
+    c1, c2 = st.columns(2)
+    with c1:
+        entries = udhaar_entries()
+        active = [e for e in entries if not e["archived"]]
+        labels = ["Paid", "Partial", "Pending", "Overdue"]
+        counts = [
+            sum(e["status"] == "Paid" for e in active),
+            sum(e["status"] == "Partial" for e in active),
+            sum(e["status"] == "Pending" for e in active),
+            sum(e["status"] == "Overdue" for e in active),
+        ]
+        if sum(counts):
+            st.plotly_chart(
+                px.pie(names=labels, values=counts, hole=0.45, title="Udhaar status"),
+                width="stretch",
+            )
+        else:
+            st.info("Koi udhaar record nahi hai.")
+    with c2:
+        st.subheader("Low stock alerts")
         if low:
-            st.dataframe(pd.DataFrame([{"Product": s["row"]["name"], "Stock": s["row"]["stock_qty"],
-                                        "Minimum": s["row"]["min_stock"]} for s in low]),
-                         width="stretch", hide_index=True)
+            st.dataframe(
+                pd.DataFrame([{"Product": s["row"]["name"], "Stock": s["row"]["stock_qty"],
+                               "Minimum": s["row"]["min_stock"]} for s in low]),
+                width="stretch",
+                hide_index=True,
+            )
         else:
             st.success("Sab cheezon ka stock theek hai.")
-    with r2:
+
+    l2, r2 = st.columns(2)
+    with l2:
         st.subheader("Top udhaar")
         if owing.empty:
             st.success("Koi udhaar baqi nahi.")
         else:
             st.dataframe(owing[["Customer", "Balance"]].head(5), width="stretch", hide_index=True)
+    with r2:
+        st.subheader("Record summary")
+        st.metric("Total transaction records", record_count)
 
 
 STATUS_LABEL = {"Paid": "✅ Paid", "Overdue": "⚠️ Overdue", "Partial": "🟡 Partial", "Pending": "🕒 Pending"}
@@ -1362,7 +1535,68 @@ def about_tab():
                     "Planned: scikit-learn demand forecasting, Supabase or Turso, user authentication.")
 
 
+def login_page():
+    st.set_page_config(page_title="Login | DukaanSaathi AI", page_icon="🛍", layout="centered")
+    st.markdown(
+        """
+        <style>
+        [data-testid="stAppViewContainer"] > .main { max-width: 520px; margin: 0 auto; }
+        [data-testid="stHeader"] { background: transparent; }
+        .login-brand { text-align: center; padding: 2.5rem 0 0.75rem; }
+        .login-brand h1 { margin-bottom: 0.25rem; }
+        .login-brand p { color: #64748b; }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<div class="login-brand"><h1>🛍 DukaanSaathi AI</h1>'
+        '<p>Har dukaan ka apna digital dimagh</p></div>',
+        unsafe_allow_html=True,
+    )
+
+    login_tab, register_tab = st.tabs(["Login", "Sign up"])
+    with login_tab:
+        with st.form("shopkeeper_login"):
+            username = st.text_input("Username")
+            password = st.text_input("Password", type="password")
+            submitted = st.form_submit_button("Login", type="primary", use_container_width=True)
+        if submitted:
+            account = authenticate_shopkeeper(username, password)
+            if account:
+                st.session_state.auth = account
+                st.session_state.messages = [{"role": "assistant", "content":
+                    f"Assalam o Alaikum {account['name']}! {account['shop_name']} ke DukaanSaathi mein khush aamdeed."}]
+                st.session_state.pending = st.session_state.clarify = None
+                st.rerun()
+            else:
+                st.error("Username ya password galat hai.")
+
+    with register_tab:
+        with st.form("shopkeeper_register", clear_on_submit=True):
+            shop_name = st.text_input("Dukaan ka naam")
+            full_name = st.text_input("Aap ka naam")
+            username = st.text_input("Username")
+            password = st.text_input("Password", type="password")
+            submitted = st.form_submit_button("Create account", type="primary", use_container_width=True)
+        if submitted:
+            success, result = register_shopkeeper(shop_name, full_name, username, password)
+            if success:
+                st.success("Account ban gaya. Ab Login tab se login karein.")
+            else:
+                st.error(result)
+
+
 def main():
+    init_auth_db()
+    st.session_state.setdefault("auth", None)
+    if st.session_state.auth is None:
+        login_page()
+        return
+
+    global DB_PATH
+    DB_PATH = shop_database_path(st.session_state.auth["shop_id"])
+
     st.set_page_config(page_title="DukaanSaathi AI", page_icon="🛍", layout="wide")
     init_db()
     inject_css()
@@ -1376,7 +1610,14 @@ def main():
 
     with st.sidebar:
         st.markdown("### 🛍 DukaanSaathi AI")
-        st.caption("Har dukaan ka digital dimagh")
+        st.caption(st.session_state.auth["shop_name"])
+        st.caption(f"Logged in: {st.session_state.auth['name']}")
+        if st.button("Logout", width="stretch"):
+            st.session_state.auth = None
+            st.session_state.messages = []
+            st.session_state.pending = st.session_state.clarify = None
+            st.rerun()
+        st.divider()
         for p in PAGES:
             st.button(f"{ICONS[p]}  {p}", key=f"side_{p}", on_click=set_page, args=(p,), width="stretch",
                       type="primary" if page == p else "secondary")
@@ -1411,8 +1652,9 @@ def main():
     if text:
         handle_message(text)
 
+    shop_name = escape(st.session_state.auth["shop_name"])
     st.markdown('<div class="brand"><div class="logo">DS</div><div><div class="t">DukaanSaathi AI</div>'
-                '<div class="s">Har dukaan ka digital dimagh</div></div></div>', unsafe_allow_html=True)
+                f'<div class="s">{shop_name}</div></div></div>', unsafe_allow_html=True)
     render_pending()
     back_col, nav_col = st.columns([1, 6], vertical_alignment="center")
     back_col.button("← Back", on_click=go_back, disabled=not st.session_state.history, width="stretch")

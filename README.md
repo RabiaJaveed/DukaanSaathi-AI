@@ -19,6 +19,9 @@ Many small retailers still run their shops with handwritten registers and mental
   - *AI Business Advisor* turns a budget into a restocking list ranked by urgency and margin.
 - **Agent trail and audit log:** each reply shows which agents worked on it, and every database change is logged with the original message.
 - **Live dashboard:** sales, expenses, pending udhaar, low-stock alerts, 7-day sales chart and stock chart.
+- **Analytical dashboard:** compare 7, 30 or 90 days of sales, expenses, gross profit, net profit,
+  udhaar status, records and stock alerts.
+- **Shopkeeper login:** each shopkeeper account creates a separate shop database.
 - **Udhaar tracker:** add udhaar with the date taken and a return-by date, see each entry as Pending, Partial, Overdue or Paid, record a payment against a specific entry or mark it fully paid, change a return date, and remove paid entries from the list (history is kept). Wrongly entered unpaid entries can be deleted. Every change is previewed and can be undone.
 - **Records:** udhaar tracker, inventory, transaction history, manual expense and add-stock forms, and CSV export for udhaar, inventory and transactions.
 - **WhatsApp reminders:** save a customer's number and open a ready-to-send udhaar reminder.
@@ -71,7 +74,13 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-On first launch the database is empty. Click **Load sample shop data** in the sidebar to try the app. The sample shop includes two customers named Ali (Ali Raza, Ali Khan) and two oils (Cooking Oil, Mustard Oil) so you can see tap-to-clarify straight away.
+On first launch, use the **Login** or **Sign up** page to access a shop account.
+After login, each shop uses a separate SQLite database. Use **Logout** in the sidebar
+to switch accounts.
+
+The database is empty for a new shop. Click **Load sample shop data** in the sidebar
+to try the app. The sample shop includes 30 days of sales, expenses, customers,
+udhaar entries and low-stock examples.
 
 ### Optional: enable the Groq language model
 
