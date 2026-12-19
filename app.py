@@ -1922,15 +1922,16 @@ def about_tab():
 
 
 def login_page():
-    st.set_page_config(page_title="Login | DukaanSaathi AI", page_icon="🛍", layout="centered")
+    st.set_page_config(page_title="Welcome | DukaanSaathi AI", page_icon="🛍", layout="centered")
     st.markdown(
         """
         <style>
-        [data-testid="stAppViewContainer"] > .main { max-width: 520px; margin: 0 auto; }
+        [data-testid="stAppViewContainer"] > .main { max-width: 720px; margin: 0 auto; }
         [data-testid="stHeader"] { background: transparent; }
-        .login-brand { text-align: center; padding: 2.5rem 0 0.75rem; }
+        .login-brand { text-align: center; padding: 2.5rem 0 1.5rem; }
         .login-brand h1 { margin-bottom: 0.25rem; }
-        .login-brand p { color: #64748b; }
+        .login-brand p { color: #64748b; margin-bottom: 0.4rem; }
+        .auth-welcome { text-align: center; margin: 0.5rem 0 1.5rem; }
         </style>
         """,
         unsafe_allow_html=True,
@@ -1946,11 +1947,37 @@ def login_page():
             "to app Secrets so signups persist after restarts."
         )
 
-    login_tab, register_tab = st.tabs(["Login", "Sign up"])
-    with login_tab:
+    auth_view = st.session_state.setdefault("auth_view", "welcome")
+    if auth_view == "welcome":
+        st.markdown(
+            '<div class="auth-welcome"><h2>Welcome to your digital shop</h2>'
+            '<p>Sign in to continue or create an account to get started.</p></div>',
+            unsafe_allow_html=True,
+        )
+        login_col, signup_col = st.columns(2)
+        with login_col:
+            st.markdown("### Already have an account?")
+            st.caption("Continue to your shop with your username and password.")
+            if st.button("Log in", type="primary", key="open_login", use_container_width=True):
+                st.session_state.auth_view = "login"
+                st.rerun()
+        with signup_col:
+            st.markdown("### New to DukaanSaathi?")
+            st.caption("Create your shopkeeper account and set up your shop.")
+            if st.button("Sign up", key="open_signup", use_container_width=True):
+                st.session_state.auth_view = "signup"
+                st.rerun()
+        return
+
+    if st.button("← Back to options", key="back_to_auth_options"):
+        st.session_state.auth_view = "welcome"
+        st.rerun()
+
+    if auth_view == "login":
+        st.subheader("Log in to your shop")
         with st.form("shopkeeper_login"):
-            username = st.text_input("Username")
-            password = st.text_input("Password", type="password")
+            username = st.text_input("Username", key="login_username")
+            password = st.text_input("Password", type="password", key="login_password")
             submitted = st.form_submit_button("Login", type="primary", use_container_width=True)
         if submitted:
             account = authenticate_shopkeeper(username, password)
@@ -1963,12 +1990,17 @@ def login_page():
             else:
                 st.error("Username ya password galat hai.")
 
-    with register_tab:
+        st.caption("New to DukaanSaathi?")
+        if st.button("Create an account", key="login_to_signup", use_container_width=True):
+            st.session_state.auth_view = "signup"
+            st.rerun()
+    else:
+        st.subheader("Create your shopkeeper account")
         with st.form("shopkeeper_register", clear_on_submit=True):
-            shop_name = st.text_input("Dukaan ka naam")
-            full_name = st.text_input("Aap ka naam")
-            username = st.text_input("Username")
-            password = st.text_input("Password", type="password")
+            shop_name = st.text_input("Dukaan ka naam", key="signup_shop_name")
+            full_name = st.text_input("Aap ka naam", key="signup_full_name")
+            username = st.text_input("Username", key="signup_username")
+            password = st.text_input("Password", type="password", key="signup_password")
             submitted = st.form_submit_button("Create account", type="primary", use_container_width=True)
         if submitted:
             success, result = register_shopkeeper(shop_name, full_name, username, password)
@@ -1986,6 +2018,10 @@ def login_page():
                     st.error("Account save ho gaya, lekin login verify nahi ho saka. Login tab se dobara try karein.")
             else:
                 st.error(result)
+        st.caption("Already have an account?")
+        if st.button("Log in instead", key="signup_to_login", use_container_width=True):
+            st.session_state.auth_view = "login"
+            st.rerun()
 
 
 def main():
@@ -2037,6 +2073,7 @@ def main():
         st.caption(f"Logged in: {st.session_state.auth['name']}")
         if st.button("Logout", width="stretch"):
             st.session_state.auth = None
+            st.session_state.auth_view = "welcome"
             st.session_state.messages = []
             st.session_state.pending = st.session_state.clarify = None
             st.rerun()
