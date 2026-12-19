@@ -1,0 +1,10 @@
+# Secrets - never commit these
+.streamlit/secrets.toml
+.env
+
+# Local database and Python files
+*.db
+__pycache__/
+*.pyc
+.venv/
+venv/
