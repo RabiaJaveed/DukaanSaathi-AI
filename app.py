@@ -1735,26 +1735,120 @@ MAX_VISIBLE_MESSAGES = 40
 
 CSS = """
 <style>
-.block-container{padding-top:4.6rem;max-width:1200px}
-footer{visibility:hidden}
-.brand{display:flex;align-items:center;gap:14px;background:linear-gradient(110deg,#0b6241,#14825a);
- color:#fff;padding:16px 20px;border-radius:16px;margin-bottom:14px}
-.brand .logo{font-size:20px;font-weight:800;letter-spacing:.5px;background:#ffffff26;border-radius:12px;width:48px;height:48px;
- display:grid;place-items:center;flex:none}
-.brand .logo img{width:48px;height:48px;object-fit:cover;object-position:left;border-radius:10px}
-.brand .t{font-size:1.45rem;font-weight:800;line-height:1.3}
-.brand .s{opacity:.9;font-size:.85rem;margin-top:2px;line-height:1.3}
-[data-testid="stMetric"]{border:1px solid rgba(128,128,128,.25);border-radius:14px;padding:12px 14px;
- background:rgba(27,152,101,.07)}
-div.stButton>button,div.stDownloadButton>button,div.stLinkButton>a{border-radius:10px;font-weight:600}
-[data-testid="stChatMessage"]{border-radius:14px}
-@media(max-width:640px){.brand .t{font-size:1.15rem}.block-container{padding-top:4.2rem;padding-left:.8rem;padding-right:.8rem}}
+:root {
+    --ds-navy: #10284a;
+    --ds-navy-deep: #0b1f3a;
+    --ds-orange: #f36b0b;
+    --ds-orange-dark: #c84c00;
+    --ds-orange-hover: #ad4100;
+    --ds-slate: #526783;
+    --ds-border: #dfe6ef;
+    --ds-page: #f7f8fb;
+    --ds-surface: #ffffff;
+}
+[data-testid="stAppViewContainer"] {background:var(--ds-page);color:var(--ds-navy)}
+[data-testid="stMain"] {background:transparent}
+[data-testid="stHeader"] {background:rgba(247,248,251,.9)}
+.block-container {padding-top:4rem;padding-bottom:3rem;max-width:1320px}
+footer {visibility:hidden}
+h1,h2,h3,h4 {color:var(--ds-navy);letter-spacing:-.02em}
+p,li,label {color:var(--ds-navy)}
+a {color:var(--ds-orange-dark)}
+a:hover {color:var(--ds-navy)}
+.brand {
+    display:flex;align-items:center;gap:14px;
+    background:linear-gradient(115deg,var(--ds-navy-deep),#193b66);
+    color:#fff;padding:16px 20px;border-left:5px solid var(--ds-orange);
+    border-radius:16px;margin-bottom:14px;box-shadow:0 10px 26px rgba(16,40,74,.12)
+}
+.brand .logo {font-size:20px;font-weight:800;letter-spacing:.5px;background:#ffffff1a;
+ border-radius:12px;width:48px;height:48px;display:grid;place-items:center;flex:none;overflow:hidden}
+.brand .logo img {width:48px;height:48px;object-fit:cover;object-position:left;border-radius:10px}
+.brand .t {font-size:1.45rem;font-weight:800;line-height:1.3;color:#fff}
+.brand .s {color:#d8e2f0;opacity:.95;font-size:.85rem;margin-top:2px;line-height:1.3}
+[data-testid="stSidebar"] {background:var(--ds-navy-deep)}
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"],
+[data-testid="stSidebar"] label,
+[data-testid="stSidebar"] h1,[data-testid="stSidebar"] h2,
+[data-testid="stSidebar"] h3,[data-testid="stSidebar"] h4 {color:#f5f7fb}
+[data-testid="stSidebar"] hr {border-color:#ffffff30}
+[data-testid="stMetric"] {
+    background:var(--ds-surface);border:1px solid var(--ds-border);
+    border-top:3px solid var(--ds-orange);border-radius:14px;padding:14px 16px;
+    box-shadow:0 5px 16px rgba(16,40,74,.045)
+}
+[data-testid="stMetricLabel"] p {color:var(--ds-slate);font-weight:600}
+[data-testid="stMetricValue"] {color:var(--ds-navy);font-weight:750}
+[data-testid="stVerticalBlockBorderWrapper"] {
+    background:var(--ds-surface);border-color:var(--ds-border);border-radius:16px
+}
+[data-testid="stTabs"] button[role="tab"] {color:var(--ds-slate);font-weight:650}
+[data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
+    color:var(--ds-navy);border-bottom-color:var(--ds-orange)
+}
+[data-testid="stSegmentedControl"] {background:#e8edf4;border-radius:12px;padding:4px}
+[data-testid="stSegmentedControl"] button {border-radius:9px}
+[data-testid="stBaseButton-primary"] {
+    background:var(--ds-orange-dark)!important;border:1px solid var(--ds-orange-dark)!important;
+    color:#fff!important;font-weight:700!important
+}
+[data-testid="stBaseButton-primary"]:hover {
+    background:var(--ds-orange-hover)!important;border-color:var(--ds-orange-hover)!important
+}
+[data-testid="stBaseButton-secondary"],[data-testid="stDownloadButton"] button,
+[data-testid="stLinkButton"] a {
+    background:#fff!important;color:var(--ds-navy)!important;
+    border:1px solid #cbd5e1!important;font-weight:650!important
+}
+[data-testid="stBaseButton-secondary"]:hover,[data-testid="stDownloadButton"] button:hover,
+[data-testid="stLinkButton"] a:hover {
+    color:var(--ds-orange-dark)!important;border-color:var(--ds-orange)!important;
+    background:#fff8f2!important
+}
+[data-testid="stBaseButton-primary"],[data-testid="stBaseButton-secondary"],
+[data-testid="stDownloadButton"] button,[data-testid="stLinkButton"] a {
+    border-radius:10px;transition:background .15s ease,border-color .15s ease,transform .15s ease
+}
+[data-testid="stButton"] button:active,[data-testid="stDownloadButton"] button:active {transform:translateY(1px)}
+[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {
+    background:#ffffff0b!important;border-color:#ffffff35!important;color:#fff!important
+}
+[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"]:hover {
+    background:#ffffff1b!important;border-color:#ffffff70!important;color:#fff!important
+}
+input,textarea,[data-baseweb="select"] > div {
+    border-radius:9px!important
+}
+input:focus,textarea:focus,[data-baseweb="select"]:focus-within {
+    border-color:var(--ds-orange)!important;box-shadow:0 0 0 1px var(--ds-orange)!important
+}
+[data-testid="stDataFrame"],[data-testid="stTable"] {border:1px solid var(--ds-border);border-radius:12px;overflow:hidden}
+[data-testid="stChatMessage"] {
+    background:var(--ds-surface);border:1px solid var(--ds-border);border-radius:14px;
+    padding:12px 16px;box-shadow:0 4px 14px rgba(16,40,74,.035)
+}
+[data-testid="stAlert"] {border-radius:12px}
+[data-testid="stExpander"] {
+    border-color:var(--ds-border);border-radius:12px;background:var(--ds-surface)
+}
+@media(max-width:640px) {
+    .brand {padding:12px 14px;gap:10px}
+    .brand .t {font-size:1.15rem}
+    .block-container {padding-top:3.5rem;padding-left:.8rem;padding-right:.8rem}
+    [data-testid="stMetric"] {padding:10px 12px}
+}
 </style>
 """
 
 
 def inject_css():
     st.markdown(CSS, unsafe_allow_html=True)
+    px.defaults.template = "plotly_white"
+    px.defaults.color_discrete_sequence = [
+        "#f36b0b", "#10284a", "#526783", "#ff9b52", "#8194ad",
+    ]
+    px.defaults.color_continuous_scale = ["#ffd7bc", "#f36b0b", "#10284a"]
 
 
 def fmt(text):
@@ -2088,7 +2182,7 @@ def shop_report_pdf(report, start, end):
         column_width = (doc.width / len(frame.columns)) if len(frame.columns) else doc.width
         table = Table(data, colWidths=[column_width] * len(frame.columns), repeatRows=1)
         table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0b6241")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#10284a")),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
             ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -2534,7 +2628,7 @@ def invoice_pdf(invoice_id, customer_name, invoice_date, items, subtotal, discou
                        ["", "", "Balance", money(total - paid)]])
     table = Table(table_data, repeatRows=1)
     table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0b6241")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#10284a")),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
         ("ALIGN", (1, 1), (-1, -1), "RIGHT"),
@@ -2854,6 +2948,7 @@ def about_tab():
 def login_page():
     page_icon = APP_ICON_PATH if os.path.isfile(APP_ICON_PATH) else "🛍"
     st.set_page_config(page_title="Welcome | DukaanSaathi AI", page_icon=page_icon, layout="wide")
+    inject_css()
     st.markdown(
         """
         <style>
@@ -2861,33 +2956,35 @@ def login_page():
         [data-testid="stHeader"] { background: transparent; }
         .auth-hero {
             min-height: 440px; padding: 2.25rem; border-radius: 24px;
-            background: linear-gradient(140deg, #0f766e, #134e4a);
+            background: linear-gradient(140deg, #0b1f3a, #193b66);
             color: #f8fafc; display: flex; flex-direction: column; justify-content: center;
-            box-shadow: 0 18px 48px rgba(15, 118, 110, 0.18);
+            border-bottom: 4px solid #f36b0b;
+            box-shadow: 0 18px 48px rgba(16, 40, 74, 0.18);
         }
         .auth-brand { font-size: 1.1rem; font-weight: 700; letter-spacing: 0.01em; }
         .auth-hero h1 {
             color: #ffffff; font-size: clamp(2rem, 4vw, 3.2rem); line-height: 1.12;
             letter-spacing: -0.035em; margin: 1.4rem 0 0.9rem;
         }
-        .auth-hero p { color: #d1fae5; font-size: 1.05rem; line-height: 1.6; }
+        .auth-hero p { color: #d8e2f0; font-size: 1.05rem; line-height: 1.6; }
         .auth-feature-grid {
             display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 0.65rem; margin-top: 1.1rem;
         }
         .auth-feature {
-            padding: 0.7rem 0.8rem; border: 1px solid rgba(255,255,255,0.18);
-            border-radius: 12px; background: rgba(255,255,255,0.08); color: #f0fdfa;
+            padding: 0.7rem 0.8rem; border: 1px solid rgba(255,255,255,0.2);
+            border-radius: 12px; background: rgba(255,255,255,0.07); color: #f5f7fb;
             font-size: 0.92rem;
         }
-        .auth-language-note { color: #ccfbf1; font-size: 0.9rem; margin-top: 1.35rem; }
+        .auth-language-note { color: #ffd2ad; font-size: 0.9rem; margin-top: 1.35rem; }
         .signup-feature-grid {
             display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 0.55rem; margin: 0.25rem 0 0.75rem;
         }
         .signup-feature {
-            border: 1px solid #dbe5e1; border-radius: 10px; padding: 0.65rem;
-            background: #f8fbfa; color: #0f2f26; font-size: 0.82rem; line-height: 1.35;
+            border: 1px solid #dfe6ef; border-left: 3px solid #f36b0b;
+            border-radius: 10px; padding: 0.65rem;
+            background: #fff; color: #10284a; font-size: 0.82rem; line-height: 1.35;
         }
         .signup-feature strong { display: block; margin-bottom: 0.18rem; }
         @media (max-width: 700px) {
@@ -2922,7 +3019,7 @@ def login_page():
     auth_view = st.session_state.setdefault("auth_view", "welcome")
     hero_col, auth_col = st.columns([1.15, 0.85], gap="large")
     with hero_col:
-        st.image(LOGO_LIGHT_PATH, width=280)
+        st.image(LOGO_HORIZONTAL_PATH, width=280)
         st.markdown(
             '<div class="auth-hero">'
             '<h1>Apni dukaan,<br>ab zyada smart.</h1>'
@@ -3107,7 +3204,7 @@ def main():
     page = st.session_state.page or st.session_state.cur_page
 
     with st.sidebar:
-        st.image(LOGO_HORIZONTAL_PATH, width=180)
+        st.image(LOGO_LIGHT_PATH, width=180)
         st.markdown("### 🛍 DukaanSaathi AI")
         st.caption(st.session_state.auth["shop_name"])
         st.caption(f"Logged in: {st.session_state.auth['name']}")
