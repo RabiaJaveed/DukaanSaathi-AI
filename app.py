@@ -1714,8 +1714,11 @@ def handle_message(text):
     process_result(run_agents(text=text), text)
 
 
-PAGES = ["Chat", "Dashboard", "Reports", "Records", "About"]
-ICONS = {"Chat": "💬", "Dashboard": "📊", "Reports": "📄", "Records": "📒", "About": "ℹ️"}
+PAGES = ["Dashboard", "Records", "Reports", "Invoice", "Chat", "About"]
+ICONS = {
+    "Dashboard": "📊", "Records": "📒", "Reports": "📄",
+    "Invoice": "🧾", "Chat": "💬", "About": "ℹ️",
+}
 ALL_SHOP_FEATURES = {
     "Khata Book", "Stock Management", "Invoice Generate",
     "Staff Management", "Supplier Ledger", "Sales Reports",
@@ -1768,11 +1771,20 @@ a:hover {color:var(--ds-navy)}
 .brand .s {color:#d8e2f0;opacity:.95;font-size:.85rem;margin-top:2px;line-height:1.3}
 [data-testid="stSidebar"] {background:var(--ds-navy-deep)}
 [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
-[data-testid="stSidebar"] [data-testid="stCaptionContainer"],
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] li,
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p,
 [data-testid="stSidebar"] label,
 [data-testid="stSidebar"] h1,[data-testid="stSidebar"] h2,
-[data-testid="stSidebar"] h3,[data-testid="stSidebar"] h4 {color:#f5f7fb}
+[data-testid="stSidebar"] h3,[data-testid="stSidebar"] h4,
+[data-testid="stSidebar"] summary {color:#f5f7fb!important}
 [data-testid="stSidebar"] hr {border-color:#ffffff30}
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:.45rem}
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {margin-bottom:-.3rem}
+[data-testid="stSidebar"] [data-testid="stBaseButton-primary"],
+[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {
+    min-height:2.25rem;padding:.4rem .65rem
+}
+[data-testid="stSidebar"] [data-testid="stImage"] {margin-bottom:-.25rem}
 [data-testid="stMetric"] {
     background:var(--ds-surface);border:1px solid var(--ds-border);
     border-top:3px solid var(--ds-orange);border-radius:14px;padding:14px 16px;
@@ -2818,9 +2830,16 @@ def invoicing_section():
     )
 
 
+def invoice_tab():
+    if "Invoice Generate" in selected_shop_features():
+        invoicing_section()
+    else:
+        st.info("Invoice Generate feature account setup mein select nahi ki gayi.")
+
+
 def records_tab():
-    t_ud, t_inv, t_invoice, t_staff, t_supplier, t_tx, t_quick = st.tabs(
-        ["Udhaar khata", "Inventory", "Invoice", "Staff", "Suppliers", "Transactions", "Quick entry"]
+    t_ud, t_inv, t_staff, t_supplier, t_tx, t_quick = st.tabs(
+        ["Udhaar khata", "Inventory", "Staff", "Suppliers", "Transactions", "Quick entry"]
     )
     enabled_features = selected_shop_features()
     with t_ud:
@@ -2869,11 +2888,6 @@ def records_tab():
                             (name.strip(), aliases.strip(), stock, minimum, cost, price))
                         conn.commit()
                     st.rerun()
-    with t_invoice:
-        if "Invoice Generate" in enabled_features:
-            invoicing_section()
-        else:
-            st.info("Invoice Generate feature account setup mein select nahi ki gayi.")
     with t_staff:
         if "Staff Management" in enabled_features:
             staff_section()
@@ -3204,17 +3218,16 @@ def main():
     page = st.session_state.page or st.session_state.cur_page
 
     with st.sidebar:
-        st.image(LOGO_LIGHT_PATH, width=180)
-        st.markdown("### 🛍 DukaanSaathi AI")
-        st.caption(st.session_state.auth["shop_name"])
-        st.caption(f"Logged in: {st.session_state.auth['name']}")
-        enabled_features = sorted(selected_shop_features())
-        if enabled_features:
-            st.caption("Features: " + ", ".join(enabled_features))
-        st.divider()
+        st.image(LOGO_LIGHT_PATH, width=150)
+        st.caption(
+            f"{st.session_state.auth['shop_name']} · Logged in as {st.session_state.auth['name']}"
+        )
         for p in PAGES:
             st.button(f"{ICONS[p]}  {p}", key=f"side_{p}", on_click=set_page, args=(p,), width="stretch",
                       type="primary" if page == p else "secondary")
+        with st.expander("Shop features"):
+            enabled_features = sorted(selected_shop_features())
+            st.caption(", ".join(enabled_features) if enabled_features else "No features selected")
         st.divider()
         last = last_undoable()
         if st.button("↩ Undo latest change", disabled=last is None, width="stretch"):
@@ -3273,8 +3286,8 @@ def main():
             st.session_state.messages = []
             st.session_state.pending = st.session_state.clarify = None
             st.rerun()
-    {"Chat": chat_tab, "Dashboard": dashboard_tab, "Reports": reports_tab,
-     "Records": records_tab, "About": about_tab}[page]()
+    {"Dashboard": dashboard_tab, "Records": records_tab, "Reports": reports_tab,
+     "Invoice": invoice_tab, "Chat": chat_tab, "About": about_tab}[page]()
 
 
 if __name__ == "__main__":
