@@ -20,7 +20,7 @@ Many small retailers still run their shops with handwritten registers and mental
 - **Agent trail and audit log:** each reply shows which agents worked on it, and every database change is logged with the original message.
 - **Live dashboard:** sales, expenses, pending udhaar, low-stock alerts, 7-day sales chart and stock chart.
 - **Shop reports:** generate daily, weekly, monthly or annual reports with sales, estimated profit,
-  expenses, product performance, udhaar and repayment details; download each report as CSV.
+  expenses, product performance, udhaar and repayment details; download the report as PDF and its tables as CSV.
 - **Analytical dashboard:** compare 7, 30 or 90 days of sales, expenses, gross profit, net profit,
   udhaar status, records and stock alerts.
 - **Shopkeeper login:** each shopkeeper account creates a separate shop database.
@@ -28,8 +28,10 @@ Many small retailers still run their shops with handwritten registers and mental
 - **Shop-data RAG assistant:** ask which products sell most or what to replenish; it retrieves
   your saved sales and stock data for its suggestions, with a local analysis fallback.
 - **Udhaar tracker:** add udhaar with the date taken and a return-by date, see each entry as Pending, Partial, Overdue or Paid, record a payment against a specific entry or mark it fully paid, change a return date, and remove paid entries from the list (history is kept). Wrongly entered unpaid entries can be deleted. Every change is previewed and can be undone.
-- **Invoice generation:** create a customer invoice, deduct sold stock, record the sale and download a professional PDF.
-- **Staff management:** store staff names, phone numbers, roles and monthly salaries.
+- **Invoice generation:** create and save customer invoices, deduct sold stock, record sales and outstanding udhaar,
+  browse invoice history and download a professional PDF. Discounts and payments are validated against the invoice total.
+- **Staff management:** store staff names, phone numbers, roles and monthly salaries; record attendance, salary payments
+  and advances with history.
 - **Supplier ledger:** add suppliers and track purchases and supplier payments with an outstanding balance.
 - **Records:** add customers (including duplicate names, distinguished by phone and customer ID), udhaar tracker, inventory, transaction history, manual expense and add-stock forms, and CSV export for udhaar, inventory and transactions.
 - **WhatsApp reminders:** save a customer's number and open a ready-to-send udhaar reminder.

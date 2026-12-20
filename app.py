@@ -6,6 +6,7 @@ Record sales, expenses, udhaar (credit) and stock in English, Urdu or Roman Urdu
 Run locally:  streamlit run app.py
 """
 import calendar
+import base64
 import copy
 import difflib
 import hashlib
@@ -49,11 +50,11 @@ except ImportError:  # the app falls back to a plain Python router
 
 try:
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import getSampleStyleSheet
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 except ImportError:
-    colors = A4 = getSampleStyleSheet = SimpleDocTemplate = Paragraph = Spacer = Table = TableStyle = None
+    colors = A4 = landscape = getSampleStyleSheet = SimpleDocTemplate = Paragraph = Spacer = Table = TableStyle = None
 
 try:
     from rapidfuzz import fuzz
@@ -147,6 +148,23 @@ CREATE TABLE IF NOT EXISTS staff(
     salary REAL DEFAULT 0,
     status TEXT DEFAULT 'active'
 );
+CREATE TABLE IF NOT EXISTS staff_attendance(
+    attendance_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    staff_id INTEGER NOT NULL REFERENCES staff(staff_id),
+    attendance_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('present','absent','leave','half-day')),
+    note TEXT DEFAULT '',
+    UNIQUE(staff_id, attendance_date)
+);
+CREATE TABLE IF NOT EXISTS staff_payments(
+    payment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    staff_id INTEGER NOT NULL REFERENCES staff(staff_id),
+    payment_type TEXT NOT NULL CHECK(payment_type IN ('salary','advance')),
+    amount REAL NOT NULL,
+    payment_date TEXT NOT NULL,
+    salary_month TEXT DEFAULT '',
+    note TEXT DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS suppliers(
     supplier_id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -217,9 +235,14 @@ MIGRATIONS = [  # columns added after the first release, so older databases keep
     ("credit_transactions", "archived", "INTEGER DEFAULT 0"),
 ]
 DEFAULT_CREDIT_DAYS = 15
-RESET_TABLES = ("audit_logs", "credit_transactions", "sale_items", "sales", "expenses", "customers", "products")
+RESET_TABLES = (
+    "invoice_items", "invoices", "supplier_transactions", "suppliers",
+    "staff_attendance", "staff_payments", "staff", "audit_logs", "credit_transactions",
+    "sale_items", "sales", "expenses", "customers", "products",
+)
 BUSINESS_TABLES = ("products", "customers", "sales", "sale_items", "expenses", "credit_transactions", "audit_logs",
-                   "staff", "suppliers", "supplier_transactions", "invoices", "invoice_items")
+                   "staff", "staff_attendance", "staff_payments", "suppliers", "supplier_transactions",
+                   "invoices", "invoice_items")
 BUSINESS_ID_COLUMNS = {
     "products": "product_id",
     "customers": "customer_id",
@@ -229,6 +252,8 @@ BUSINESS_ID_COLUMNS = {
     "credit_transactions": "transaction_id",
     "audit_logs": "log_id",
     "staff": "staff_id",
+    "staff_attendance": "attendance_id",
+    "staff_payments": "payment_id",
     "suppliers": "supplier_id",
     "supplier_transactions": "transaction_id",
     "invoices": "invoice_id",
@@ -1711,6 +1736,7 @@ footer{visibility:hidden}
  color:#fff;padding:16px 20px;border-radius:16px;margin-bottom:14px}
 .brand .logo{font-size:20px;font-weight:800;letter-spacing:.5px;background:#ffffff26;border-radius:12px;width:48px;height:48px;
  display:grid;place-items:center;flex:none}
+.brand .logo img{width:48px;height:48px;object-fit:contain;border-radius:10px}
 .brand .t{font-size:1.45rem;font-weight:800;line-height:1.3}
 .brand .s{opacity:.9;font-size:.85rem;margin-top:2px;line-height:1.3}
 [data-testid="stMetric"]{border:1px solid rgba(128,128,128,.25);border-radius:14px;padding:12px 14px;
@@ -2014,6 +2040,63 @@ def build_shop_report(start, end):
     }
 
 
+def shop_report_pdf(report, start, end):
+    if SimpleDocTemplate is None:
+        raise RuntimeError("PDF report support requires reportlab. Install dependencies from requirements.txt.")
+    output = io.BytesIO()
+    doc = SimpleDocTemplate(output, pagesize=landscape(A4), rightMargin=24, leftMargin=24)
+    styles = getSampleStyleSheet()
+    body = styles["BodyText"]
+    body.fontSize = 7
+    body.leading = 9
+    elements = [
+        Paragraph("DukaanSaathi AI - Shop report", styles["Title"]),
+        Paragraph(f"Period: {start.isoformat()} to {end.isoformat()}", styles["Normal"]),
+        Spacer(1, 12),
+    ]
+    sections = [
+        ("Summary", report["summary"]),
+        ("Sales", report["sales"]),
+        ("Product performance", report["product_sales"]),
+        ("Expenses by category", report["expense_categories"]),
+        ("Expenses", report["expenses"]),
+        ("Udhaar and repayments", report["udhaar"]),
+        ("Current customer balances", report["balances"]),
+    ]
+    for heading, frame in sections:
+        elements.append(Paragraph(escape(heading), styles["Heading2"]))
+        if frame.empty:
+            elements.extend([Paragraph("No records for this period.", body), Spacer(1, 8)])
+            continue
+        data = [[Paragraph(escape(str(column)), body) for column in frame.columns]]
+        for row in frame.itertuples(index=False, name=None):
+            cells = []
+            for value in row:
+                if pd.isna(value):
+                    rendered = ""
+                elif isinstance(value, (int, float)):
+                    rendered = f"{value:,.2f}"
+                else:
+                    rendered = str(value)
+                cells.append(Paragraph(escape(rendered), body))
+            data.append(cells)
+        column_width = (doc.width / len(frame.columns)) if len(frame.columns) else doc.width
+        table = Table(data, colWidths=[column_width] * len(frame.columns), repeatRows=1)
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0b6241")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        elements.extend([table, Spacer(1, 10)])
+    doc.build(elements)
+    return output.getvalue()
+
+
 def reports_tab():
     if "Sales Reports" not in selected_shop_features():
         st.info("Sales Reports feature account setup mein select nahi ki gayi.")
@@ -2058,6 +2141,13 @@ def reports_tab():
     d.metric("Net profit", money(metrics["Estimated net profit"]))
     e.metric("Outstanding udhaar", money(metrics["Current outstanding udhaar"]))
 
+    pdf_report = shop_report_pdf(report, start, end)
+    st.download_button(
+        "Download report PDF",
+        pdf_report,
+        file_name=f"shop_report_{start}_{end}.pdf",
+        mime="application/pdf",
+    )
     csv_button("Download summary CSV", report["summary"], f"shop_report_{start}_{end}_summary.csv")
     sales_tab, products_tab, expenses_tab, udhaar_tab = st.tabs(
         ["Sales", "Product performance", "Expenses", "Udhaar & repayments"]
@@ -2279,6 +2369,85 @@ def staff_section():
                 st.success("Staff member saved.")
                 st.rerun()
 
+    staff = query("SELECT staff_id,name,salary FROM staff WHERE status='active' ORDER BY name")
+    if not staff:
+        return
+
+    staff_options = {f"{row['name']} (#{row['staff_id']})": row for row in staff}
+    staff_label = st.selectbox("Select staff member", list(staff_options), key="staff_selected")
+    selected_staff = staff_options[staff_label]
+    staff_id = int(selected_staff["staff_id"])
+
+    payment_totals = query(
+        "SELECT payment_type,COALESCE(SUM(amount),0) AS total FROM staff_payments "
+        "WHERE staff_id=? GROUP BY payment_type",
+        (staff_id,),
+    )
+    totals = {row["payment_type"]: row["total"] for row in payment_totals}
+    a, b, c = st.columns(3)
+    a.metric("Monthly salary", money(selected_staff["salary"]))
+    b.metric("Salary paid", money(totals.get("salary", 0)))
+    c.metric("Advances", money(totals.get("advance", 0)))
+
+    attendance_tab, payment_tab, history_tab = st.tabs(["Attendance", "Salary & advances", "History"])
+    with attendance_tab:
+        with st.form("staff_attendance_form", clear_on_submit=True):
+            attendance_date = st.date_input("Attendance date", value=date.today())
+            attendance_status = st.selectbox("Status", ["present", "absent", "leave", "half-day"])
+            attendance_note = st.text_input("Note (optional)")
+            if st.form_submit_button("Save attendance", type="primary"):
+                with closing(connect()) as conn:
+                    conn.execute(
+                        "INSERT INTO staff_attendance(staff_id,attendance_date,status,note) VALUES(?,?,?,?) "
+                        "ON CONFLICT(staff_id,attendance_date) DO UPDATE SET "
+                        "status=excluded.status,note=excluded.note",
+                        (staff_id, attendance_date.isoformat(), attendance_status, attendance_note.strip()),
+                    )
+                    conn.commit()
+                st.success("Attendance saved.")
+                st.rerun()
+    with payment_tab:
+        with st.form("staff_payment_form", clear_on_submit=True):
+            payment_type = st.selectbox("Payment type", ["salary", "advance"])
+            amount = st.number_input("Amount (PKR)", min_value=1.0, step=1000.0)
+            payment_date = st.date_input("Payment date", value=date.today())
+            salary_month = ""
+            if payment_type == "salary":
+                salary_month = st.text_input(
+                    "Salary month (YYYY-MM)", value=date.today().strftime("%Y-%m")
+                ).strip()
+            payment_note = st.text_input("Note (optional)")
+            if st.form_submit_button("Record payment", type="primary"):
+                if payment_type == "salary" and not re.fullmatch(r"\d{4}-\d{2}", salary_month):
+                    st.error("Salary month YYYY-MM format mein likhein.")
+                else:
+                    with closing(connect()) as conn:
+                        conn.execute(
+                            "INSERT INTO staff_payments(staff_id,payment_type,amount,payment_date,salary_month,note) "
+                            "VALUES(?,?,?,?,?,?)",
+                            (staff_id, payment_type, amount, payment_date.isoformat(), salary_month,
+                             payment_note.strip()),
+                        )
+                        conn.commit()
+                    st.success(f"{payment_type.title()} payment saved.")
+                    st.rerun()
+    with history_tab:
+        attendance = query_df(
+            'SELECT attendance_date AS "Date", status AS "Status", note AS "Note" '
+            'FROM staff_attendance WHERE staff_id=? ORDER BY attendance_date DESC',
+            (staff_id,),
+        )
+        payments = query_df(
+            'SELECT payment_date AS "Date", payment_type AS "Type", amount AS "Amount", '
+            'salary_month AS "Salary month", note AS "Note" FROM staff_payments '
+            'WHERE staff_id=? ORDER BY payment_date DESC,payment_id DESC',
+            (staff_id,),
+        )
+        st.markdown("**Attendance history**")
+        st.dataframe(attendance, width="stretch", hide_index=True)
+        st.markdown("**Salary and advance history**")
+        st.dataframe(payments, width="stretch", hide_index=True)
+
 
 def supplier_section():
     st.subheader("Supplier Ledger")
@@ -2348,8 +2517,8 @@ def invoice_pdf(invoice_id, customer_name, invoice_date, items, subtotal, discou
     elements = [
         Paragraph("DukaanSaathi AI", styles["Title"]),
         Paragraph(f"Invoice #{invoice_id}", styles["Heading2"]),
-        Paragraph(f"Date: {invoice_date}", styles["Normal"]),
-        Paragraph(f"Customer: {customer_name}", styles["Normal"]),
+        Paragraph(f"Date: {escape(str(invoice_date))}", styles["Normal"]),
+        Paragraph(f"Customer: {escape(str(customer_name))}", styles["Normal"]),
         Spacer(1, 12),
     ]
     table_data = [["Item", "Qty", "Unit Price", "Line Total"]]
@@ -2366,9 +2535,86 @@ def invoice_pdf(invoice_id, customer_name, invoice_date, items, subtotal, discou
         ("ALIGN", (1, 1), (-1, -1), "RIGHT"),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
     ]))
-    elements.extend([table, Spacer(1, 12), Paragraph(note or "Shukriya!", styles["Normal"])])
+    elements.extend([table, Spacer(1, 12), Paragraph(escape(str(note or "Shukriya!")), styles["Normal"])])
     doc.build(elements)
     return output.getvalue()
+
+
+def create_invoice(invoice_date, customer_id, customer_name, product_id, quantity,
+                   unit_price, discount, paid, note=""):
+    customer_name = customer_name.strip()
+    if not customer_name:
+        raise ValueError("Customer ka naam likhein.")
+    if quantity <= 0 or unit_price < 0 or discount < 0 or paid < 0:
+        raise ValueError("Quantity, price, discount aur paid amount valid hone chahiye.")
+    subtotal = quantity * unit_price
+    if discount > subtotal:
+        raise ValueError("Discount subtotal se zyada nahi ho sakta.")
+    total = subtotal - discount
+    if paid > total:
+        raise ValueError("Paid amount invoice total se zyada nahi ho sakta.")
+
+    with closing(connect()) as conn:
+        product = conn.execute(
+            "SELECT name,stock_qty FROM products WHERE product_id=?",
+            (product_id,),
+        ).fetchone()
+        if product is None:
+            raise ValueError("Selected product ab available nahi hai.")
+        if quantity > product["stock_qty"]:
+            raise ValueError(f"Sirf {product['stock_qty']:g} stock available hai.")
+
+        if customer_id is not None:
+            customer = conn.execute(
+                "SELECT name FROM customers WHERE customer_id=?",
+                (customer_id,),
+            ).fetchone()
+            if customer is None:
+                raise ValueError("Selected customer ab available nahi hai.")
+            customer_name = customer["name"]
+        elif paid < total:
+            customer_id = insert_id(
+                conn, "INSERT INTO customers(name) VALUES(?)", (customer_name,), "customer_id"
+            )
+
+        updated = conn.execute(
+            "UPDATE products SET stock_qty=stock_qty-? WHERE product_id=? AND stock_qty>=?",
+            (quantity, product_id, quantity),
+        )
+        if updated.rowcount != 1:
+            raise ValueError("Stock ab invoice quantity ke liye kaafi nahi hai.")
+
+        invoice_id = insert_id(
+            conn,
+            "INSERT INTO invoices(invoice_date,customer_id,customer_name,subtotal,discount,total,paid,note,status) "
+            "VALUES(?,?,?,?,?,?,?,?, 'confirmed')",
+            (invoice_date.isoformat(), customer_id, customer_name, subtotal, discount, total, paid, note.strip()),
+            "invoice_id",
+        )
+        conn.execute(
+            "INSERT INTO invoice_items(invoice_id,product_name,quantity,unit_price,line_total) VALUES(?,?,?,?,?)",
+            (invoice_id, product["name"], quantity, unit_price, total),
+        )
+        sale_id = insert_id(
+            conn,
+            "INSERT INTO sales(sale_date,total_amount,payment_type,customer_id,status) "
+            "VALUES(?,?,?,?, 'confirmed')",
+            (invoice_date.isoformat(), total, "cash" if paid >= total else "udhaar", customer_id),
+            "sale_id",
+        )
+        conn.execute(
+            "INSERT INTO sale_items(sale_id,product_id,quantity,unit_price) VALUES(?,?,?,?)",
+            (sale_id, product_id, quantity, total / quantity),
+        )
+        if paid < total and customer_id is not None:
+            conn.execute(
+                "INSERT INTO credit_transactions(customer_id,type,amount,txn_date,note,status,due_date) "
+                "VALUES(?,'udhaar',?,?,?,'confirmed',?)",
+                (customer_id, total - paid, invoice_date.isoformat(), f"Invoice #{invoice_id}",
+                 (invoice_date + timedelta(days=DEFAULT_CREDIT_DAYS)).isoformat()),
+            )
+        conn.commit()
+    return invoice_id
 
 
 def invoicing_section():
@@ -2377,13 +2623,14 @@ def invoicing_section():
     customers = get_customers()
     with st.form("invoice_form"):
         c1, c2 = st.columns(2)
-        if customers:
-            customer_options = {f"{c['name']} (#{c['customer_id']})": c for c in customers}
-            customer_label = c1.selectbox("Customer", list(customer_options))
-            selected_customer = customer_options[customer_label]
+        customer_options = {f"{c['name']} (#{c['customer_id']})": c for c in customers}
+        customer_options["+ New customer"] = None
+        customer_label = c1.selectbox("Customer", list(customer_options))
+        selected_customer = customer_options[customer_label]
+        if selected_customer is None:
+            new_customer_name = c1.text_input("New customer name")
         else:
-            selected_customer = None
-            c1.text_input("Customer name", key="invoice_customer_name")
+            new_customer_name = ""
         invoice_date = c2.date_input("Invoice date", value=date.today())
         if products:
             product_options = {p["name"]: p for p in products}
@@ -2392,7 +2639,8 @@ def invoicing_section():
             c3, c4, c5 = st.columns(3)
             quantity = c3.number_input("Quantity", min_value=0.1, value=1.0, step=1.0)
             unit_price = c4.number_input("Unit price", min_value=0.0,
-                                         value=float(selected_product["sale_price"]), step=10.0)
+                                         value=float(selected_product["sale_price"]), step=10.0,
+                                         key=f"invoice_price_{selected_product['product_id']}")
             discount = c5.number_input("Discount (PKR)", min_value=0.0, step=10.0)
             paid = st.number_input("Amount paid (PKR)", min_value=0.0, step=100.0)
             note = st.text_input("Invoice note", placeholder="Optional")
@@ -2403,62 +2651,72 @@ def invoicing_section():
         submitted = st.form_submit_button("Create invoice", type="primary")
 
     if submitted:
-        customer_name = (selected_customer["name"] if selected_customer else
-                         st.session_state.get("invoice_customer_name", "").strip())
-        if not customer_name:
+        customer_name = selected_customer["name"] if selected_customer else new_customer_name.strip()
+        if not selected_customer and not customer_name:
             st.error("Customer ka naam likhein.")
         elif selected_product is None:
             st.error("Pehle ek product add karein.")
         elif quantity > selected_product["stock_qty"]:
             st.error(f"Sirf {selected_product['stock_qty']:g} {selected_product['unit']} stock available hai.")
+        elif discount > quantity * unit_price:
+            st.error("Discount subtotal se zyada nahi ho sakta.")
+        elif paid > quantity * unit_price - discount:
+            st.error("Paid amount invoice total se zyada nahi ho sakta.")
         else:
-            subtotal = quantity * unit_price
-            total = max(0.0, subtotal - discount)
-            paid = min(paid or 0.0, total)
-            with closing(connect()) as conn:
-                invoice_id = insert_id(
-                    conn,
-                    "INSERT INTO invoices(invoice_date,customer_id,customer_name,subtotal,discount,total,paid,note,status) "
-                    "VALUES(?,?,?,?,?,?,?,?, 'confirmed')",
-                    (invoice_date.isoformat(), selected_customer["customer_id"] if selected_customer else None,
-                     customer_name, subtotal, discount, total, paid, note.strip()),
-                    "invoice_id",
+            try:
+                invoice_id = create_invoice(
+                    invoice_date,
+                    selected_customer["customer_id"] if selected_customer else None,
+                    customer_name,
+                    selected_product["product_id"],
+                    quantity,
+                    unit_price,
+                    discount,
+                    paid,
+                    note,
                 )
-                conn.execute(
-                    "INSERT INTO invoice_items(invoice_id,product_name,quantity,unit_price,line_total) "
-                    "VALUES(?,?,?,?,?)",
-                    (invoice_id, selected_product["name"], quantity, unit_price, subtotal),
-                )
-                sale_id = insert_id(
-                    conn,
-                    "INSERT INTO sales(sale_date,total_amount,payment_type,customer_id,status) "
-                    "VALUES(?,?,?,?, 'confirmed')",
-                    (invoice_date.isoformat(), total, "paid" if paid >= total else "partial",
-                     selected_customer["customer_id"] if selected_customer else None),
-                    "sale_id",
-                )
-                conn.execute("INSERT INTO sale_items(sale_id,product_id,quantity,unit_price) VALUES(?,?,?,?)",
-                             (sale_id, selected_product["product_id"], quantity, unit_price))
-                conn.execute("UPDATE products SET stock_qty=stock_qty-? WHERE product_id=?",
-                             (quantity, selected_product["product_id"]))
-                conn.commit()
-            st.success(f"Invoice #{invoice_id} created.")
-            st.session_state.invoice_download = {
-                "id": invoice_id, "customer": customer_name, "date": invoice_date.isoformat(),
-                "items": [{"name": selected_product["name"], "qty": quantity, "price": unit_price}],
-                "subtotal": subtotal, "discount": discount, "total": total, "paid": paid, "note": note.strip(),
-            }
-            st.rerun()
-    download = st.session_state.get("invoice_download")
-    if download:
-        pdf = invoice_pdf(download["id"], download["customer"], download["date"], download["items"],
-                          download["subtotal"], download["discount"], download["total"], download["paid"],
-                          download["note"])
-        if pdf:
-            st.download_button(f"Download Invoice #{download['id']} PDF", pdf,
-                               file_name=f"invoice_{download['id']}.pdf", mime="application/pdf")
-        else:
-            st.info("PDF generation ke liye reportlab install karein.")
+            except ValueError as error:
+                st.error(str(error))
+            else:
+                st.session_state.invoice_created_id = invoice_id
+                st.rerun()
+
+    invoices = query_df(
+        'SELECT invoice_id AS "ID", invoice_date AS "Date", customer_name AS "Customer", '
+        'total AS "Total", paid AS "Paid" FROM invoices WHERE status=\'confirmed\' ORDER BY invoice_id DESC'
+    )
+    if invoices.empty:
+        st.info("Abhi koi invoice nahi bani.")
+        return
+    st.markdown("**Saved invoices**")
+    st.dataframe(invoices, width="stretch", hide_index=True)
+    invoice_options = {
+        f"#{int(row['ID'])} · {row['Customer']} · {row['Date']}": int(row["ID"])
+        for row in invoices.to_dict("records")
+    }
+    selected_invoice_id = st.selectbox("Download an invoice", list(invoice_options), key="invoice_history")
+    invoice = query(
+        "SELECT invoice_id,invoice_date,customer_name,subtotal,discount,total,paid,note "
+        "FROM invoices WHERE invoice_id=? AND status='confirmed'",
+        (invoice_options[selected_invoice_id],),
+    )[0]
+    invoice_items = query(
+        "SELECT product_name,quantity,unit_price FROM invoice_items WHERE invoice_id=? ORDER BY item_id",
+        (invoice["invoice_id"],),
+    )
+    pdf = invoice_pdf(
+        invoice["invoice_id"], invoice["customer_name"], invoice["invoice_date"],
+        [{"name": item["product_name"], "qty": item["quantity"], "price": item["unit_price"]}
+         for item in invoice_items],
+        invoice["subtotal"], invoice["discount"], invoice["total"], invoice["paid"], invoice["note"],
+    )
+    st.download_button(
+        f"Download Invoice #{invoice['invoice_id']} PDF",
+        pdf,
+        file_name=f"invoice_{invoice['invoice_id']}.pdf",
+        mime="application/pdf",
+        key=f"download_invoice_{invoice['invoice_id']}",
+    )
 
 
 def records_tab():
@@ -2589,7 +2847,8 @@ def about_tab():
 
 
 def login_page():
-    st.set_page_config(page_title="Welcome | DukaanSaathi AI", page_icon="🛍", layout="wide")
+    app_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_app_icon_1024.png")
+    st.set_page_config(page_title="Welcome | DukaanSaathi AI", page_icon=app_icon, layout="wide")
     st.markdown(
         """
         <style>
@@ -2658,9 +2917,10 @@ def login_page():
     auth_view = st.session_state.setdefault("auth_view", "welcome")
     hero_col, auth_col = st.columns([1.15, 0.85], gap="large")
     with hero_col:
+        logo_light = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_logo_transparent_light.png")
+        st.image(logo_light, width=280)
         st.markdown(
             '<div class="auth-hero">'
-            '<div class="auth-brand">🛍 DukaanSaathi AI</div>'
             '<h1>Apni dukaan,<br>ab zyada smart.</h1>'
             '<p>Sales, stock aur udhaar ka hisaab — sab ek hi jagah, '
             'taake aap apni dukaan ko behtar chala sakein.</p>'
@@ -2680,6 +2940,8 @@ def login_page():
     with auth_col:
         if auth_view == "welcome":
             with st.container(border=True):
+                logo_horizontal = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_logo_horizontal.png")
+                st.image(logo_horizontal, width=220)
                 st.markdown("## Welcome")
                 st.caption("Apni shop ke workspace mein jaane ke liye log in karein, ya naya account banayein.")
                 if st.button("Log in", type="primary", key="open_login", use_container_width=True):
@@ -2695,6 +2957,8 @@ def login_page():
                 st.session_state.auth_view = "welcome"
                 st.rerun()
             with st.container(border=True):
+                logo_dark = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_logo_transparent.png")
+                st.image(logo_dark, width=220)
                 st.markdown("## Log in to your shop")
                 with st.form("shopkeeper_login"):
                     username = st.text_input("Username", key="login_username")
@@ -2719,6 +2983,8 @@ def login_page():
                 st.session_state.auth_view = "welcome"
                 st.rerun()
             with st.container(border=True):
+                logo_dark = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_logo_transparent.png")
+                st.image(logo_dark, width=220)
                 st.markdown("## Create your shop account")
                 with st.form("shopkeeper_register", clear_on_submit=True):
                     shop_name = st.text_input("Dukaan ka naam", key="signup_shop_name")
@@ -2810,7 +3076,8 @@ def main():
         login_page()
         return
 
-    st.set_page_config(page_title="DukaanSaathi AI", page_icon="🛍", layout="wide")
+    app_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_app_icon_1024.png")
+    st.set_page_config(page_title="DukaanSaathi AI", page_icon=app_icon, layout="wide")
     try:
         init_db()
         sample_data_loaded = seed_demo_data()
@@ -2839,6 +3106,8 @@ def main():
     page = st.session_state.page or st.session_state.cur_page
 
     with st.sidebar:
+        app_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_app_icon_1024.png")
+        st.image(app_icon, width=72)
         st.markdown("### 🛍 DukaanSaathi AI")
         st.caption(st.session_state.auth["shop_name"])
         st.caption(f"Logged in: {st.session_state.auth['name']}")
@@ -2872,7 +3141,7 @@ def main():
                 width="stretch",
             )
         with st.expander("Reset data"):
-            st.caption("This deletes every product, sale, expense and customer record.")
+            st.caption("This deletes all shop records, including invoices, staff and supplier history.")
             sure = st.checkbox("Yes, delete everything")
             if st.button("Reset and load sample data", disabled=not sure):
                 reset_database(load_sample=True)
@@ -2889,7 +3158,11 @@ def main():
         handle_message(text)
 
     shop_name = escape(st.session_state.auth["shop_name"])
-    st.markdown('<div class="brand"><div class="logo">DS</div><div><div class="t">DukaanSaathi AI</div>'
+    app_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_app_icon_1024.png")
+    with open(app_icon, "rb") as icon_file:
+        app_icon_url = "data:image/png;base64," + base64.b64encode(icon_file.read()).decode("ascii")
+    st.markdown('<div class="brand"><div class="logo">'
+                f'<img src="{app_icon_url}" alt="DukaanSaathi app icon"></div><div><div class="t">DukaanSaathi AI</div>'
                 f'<div class="s">{shop_name}</div></div></div>', unsafe_allow_html=True)
     render_pending()
     back_col, nav_col, logout_col = st.columns([1, 5, 1], vertical_alignment="center")
