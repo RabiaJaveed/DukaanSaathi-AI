@@ -24,9 +24,13 @@ Many small retailers still run their shops with handwritten registers and mental
 - **Analytical dashboard:** compare 7, 30 or 90 days of sales, expenses, gross profit, net profit,
   udhaar status, records and stock alerts.
 - **Shopkeeper login:** each shopkeeper account creates a separate shop database.
+- **Feature selection at signup:** choose Khata, Stock, Invoice, Staff, Supplier and Sales Report modules; selections are saved to the shop account and control available sections.
 - **Shop-data RAG assistant:** ask which products sell most or what to replenish; it retrieves
   your saved sales and stock data for its suggestions, with a local analysis fallback.
 - **Udhaar tracker:** add udhaar with the date taken and a return-by date, see each entry as Pending, Partial, Overdue or Paid, record a payment against a specific entry or mark it fully paid, change a return date, and remove paid entries from the list (history is kept). Wrongly entered unpaid entries can be deleted. Every change is previewed and can be undone.
+- **Invoice generation:** create a customer invoice, deduct sold stock, record the sale and download a professional PDF.
+- **Staff management:** store staff names, phone numbers, roles and monthly salaries.
+- **Supplier ledger:** add suppliers and track purchases and supplier payments with an outstanding balance.
 - **Records:** add customers (including duplicate names, distinguished by phone and customer ID), udhaar tracker, inventory, transaction history, manual expense and add-stock forms, and CSV export for udhaar, inventory and transactions.
 - **WhatsApp reminders:** save a customer's number and open a ready-to-send udhaar reminder.
 - **About pages:** problem, agents, workflow, database and technology inside the app.
