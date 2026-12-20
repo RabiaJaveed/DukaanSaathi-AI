@@ -1777,12 +1777,15 @@ a:hover {color:var(--ds-navy)}
 [data-testid="stSidebar"] h1,[data-testid="stSidebar"] h2,
 [data-testid="stSidebar"] h3,[data-testid="stSidebar"] h4,
 [data-testid="stSidebar"] summary {color:#f5f7fb!important}
+[data-testid="stSidebar"] .sidebar-features {
+    color:#ffb36b!important;font-size:.82rem;margin:.1rem 0 0
+}
 [data-testid="stSidebar"] hr {border-color:#ffffff30}
-[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:.45rem}
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:.2rem!important}
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"] {margin-bottom:-.3rem}
 [data-testid="stSidebar"] [data-testid="stBaseButton-primary"],
 [data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {
-    min-height:2.25rem;padding:.4rem .65rem
+    min-height:1.9rem;padding:.25rem .4rem
 }
 [data-testid="stSidebar"] [data-testid="stImage"] {margin-bottom:-.25rem}
 [data-testid="stMetric"] {
@@ -3218,16 +3221,28 @@ def main():
     page = st.session_state.page or st.session_state.cur_page
 
     with st.sidebar:
-        st.image(LOGO_LIGHT_PATH, width=150)
+        st.image(LOGO_LIGHT_PATH, width=120)
         st.caption(
             f"{st.session_state.auth['shop_name']} · Logged in as {st.session_state.auth['name']}"
         )
-        for p in PAGES:
-            st.button(f"{ICONS[p]}  {p}", key=f"side_{p}", on_click=set_page, args=(p,), width="stretch",
-                      type="primary" if page == p else "secondary")
-        with st.expander("Shop features"):
+        for index in range(0, len(PAGES), 2):
+            nav_columns = st.columns(2, gap="small")
+            for column, p in zip(nav_columns, PAGES[index:index + 2]):
+                column.button(
+                    f"{ICONS[p]}  {p}",
+                    key=f"side_{p}",
+                    on_click=set_page,
+                    args=(p,),
+                    width="stretch",
+                    type="primary" if page == p else "secondary",
+                )
+        with st.expander("Shop features", expanded=True):
             enabled_features = sorted(selected_shop_features())
-            st.caption(", ".join(enabled_features) if enabled_features else "No features selected")
+            feature_text = ", ".join(enabled_features) if enabled_features else "No features selected"
+            st.markdown(
+                f'<p class="sidebar-features">{escape(feature_text)}</p>',
+                unsafe_allow_html=True,
+            )
         st.divider()
         last = last_undoable()
         if st.button("↩ Undo latest change", disabled=last is None, width="stretch"):
