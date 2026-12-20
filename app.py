@@ -66,6 +66,11 @@ except ImportError:  # slower but dependency-free fuzzy matching
         return difflib.SequenceMatcher(None, a, b).ratio() * 100
 
 DB_PATH = os.getenv("DUKAAN_DB", "dukaansaathi.db")
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+APP_ICON_PATH = os.path.join(APP_DIR, "dukaansaathi_app_icon_1024.png")
+LOGO_HORIZONTAL_PATH = os.path.join(APP_DIR, "dukaansaathi_logo_horizontal.png")
+LOGO_DARK_PATH = os.path.join(APP_DIR, "dukaansaathi_logo_transparent.png")
+LOGO_LIGHT_PATH = os.path.join(APP_DIR, "dukaansaathi_logo_transparent_light.png")
 AUTH_DB_PATH = os.getenv(
     "DUKAAN_AUTH_DB",
     os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "dukaansaathi_auth.db"),
@@ -1736,7 +1741,7 @@ footer{visibility:hidden}
  color:#fff;padding:16px 20px;border-radius:16px;margin-bottom:14px}
 .brand .logo{font-size:20px;font-weight:800;letter-spacing:.5px;background:#ffffff26;border-radius:12px;width:48px;height:48px;
  display:grid;place-items:center;flex:none}
-.brand .logo img{width:48px;height:48px;object-fit:contain;border-radius:10px}
+.brand .logo img{width:48px;height:48px;object-fit:cover;object-position:left;border-radius:10px}
 .brand .t{font-size:1.45rem;font-weight:800;line-height:1.3}
 .brand .s{opacity:.9;font-size:.85rem;margin-top:2px;line-height:1.3}
 [data-testid="stMetric"]{border:1px solid rgba(128,128,128,.25);border-radius:14px;padding:12px 14px;
@@ -2847,8 +2852,8 @@ def about_tab():
 
 
 def login_page():
-    app_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_app_icon_1024.png")
-    st.set_page_config(page_title="Welcome | DukaanSaathi AI", page_icon=app_icon, layout="wide")
+    page_icon = APP_ICON_PATH if os.path.isfile(APP_ICON_PATH) else "🛍"
+    st.set_page_config(page_title="Welcome | DukaanSaathi AI", page_icon=page_icon, layout="wide")
     st.markdown(
         """
         <style>
@@ -2917,8 +2922,7 @@ def login_page():
     auth_view = st.session_state.setdefault("auth_view", "welcome")
     hero_col, auth_col = st.columns([1.15, 0.85], gap="large")
     with hero_col:
-        logo_light = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_logo_transparent_light.png")
-        st.image(logo_light, width=280)
+        st.image(LOGO_LIGHT_PATH, width=280)
         st.markdown(
             '<div class="auth-hero">'
             '<h1>Apni dukaan,<br>ab zyada smart.</h1>'
@@ -2940,8 +2944,7 @@ def login_page():
     with auth_col:
         if auth_view == "welcome":
             with st.container(border=True):
-                logo_horizontal = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_logo_horizontal.png")
-                st.image(logo_horizontal, width=220)
+                st.image(LOGO_HORIZONTAL_PATH, width=220)
                 st.markdown("## Welcome")
                 st.caption("Apni shop ke workspace mein jaane ke liye log in karein, ya naya account banayein.")
                 if st.button("Log in", type="primary", key="open_login", use_container_width=True):
@@ -2957,8 +2960,7 @@ def login_page():
                 st.session_state.auth_view = "welcome"
                 st.rerun()
             with st.container(border=True):
-                logo_dark = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_logo_transparent.png")
-                st.image(logo_dark, width=220)
+                st.image(LOGO_DARK_PATH, width=220)
                 st.markdown("## Log in to your shop")
                 with st.form("shopkeeper_login"):
                     username = st.text_input("Username", key="login_username")
@@ -2983,8 +2985,7 @@ def login_page():
                 st.session_state.auth_view = "welcome"
                 st.rerun()
             with st.container(border=True):
-                logo_dark = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_logo_transparent.png")
-                st.image(logo_dark, width=220)
+                st.image(LOGO_DARK_PATH, width=220)
                 st.markdown("## Create your shop account")
                 with st.form("shopkeeper_register", clear_on_submit=True):
                     shop_name = st.text_input("Dukaan ka naam", key="signup_shop_name")
@@ -3076,8 +3077,8 @@ def main():
         login_page()
         return
 
-    app_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_app_icon_1024.png")
-    st.set_page_config(page_title="DukaanSaathi AI", page_icon=app_icon, layout="wide")
+    page_icon = APP_ICON_PATH if os.path.isfile(APP_ICON_PATH) else "🛍"
+    st.set_page_config(page_title="DukaanSaathi AI", page_icon=page_icon, layout="wide")
     try:
         init_db()
         sample_data_loaded = seed_demo_data()
@@ -3106,8 +3107,7 @@ def main():
     page = st.session_state.page or st.session_state.cur_page
 
     with st.sidebar:
-        app_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_app_icon_1024.png")
-        st.image(app_icon, width=72)
+        st.image(LOGO_HORIZONTAL_PATH, width=180)
         st.markdown("### 🛍 DukaanSaathi AI")
         st.caption(st.session_state.auth["shop_name"])
         st.caption(f"Logged in: {st.session_state.auth['name']}")
@@ -3158,11 +3158,10 @@ def main():
         handle_message(text)
 
     shop_name = escape(st.session_state.auth["shop_name"])
-    app_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dukaansaathi_app_icon_1024.png")
-    with open(app_icon, "rb") as icon_file:
-        app_icon_url = "data:image/png;base64," + base64.b64encode(icon_file.read()).decode("ascii")
+    with open(LOGO_LIGHT_PATH, "rb") as icon_file:
+        brand_logo_url = "data:image/png;base64," + base64.b64encode(icon_file.read()).decode("ascii")
     st.markdown('<div class="brand"><div class="logo">'
-                f'<img src="{app_icon_url}" alt="DukaanSaathi app icon"></div><div><div class="t">DukaanSaathi AI</div>'
+                f'<img src="{brand_logo_url}" alt="DukaanSaathi app logo"></div><div><div class="t">DukaanSaathi AI</div>'
                 f'<div class="s">{shop_name}</div></div></div>', unsafe_allow_html=True)
     render_pending()
     back_col, nav_col, logout_col = st.columns([1, 5, 1], vertical_alignment="center")
